@@ -573,6 +573,115 @@ function isContextOverflowError(message) {
   return CONTEXT_OVERFLOW_PATTERN.test(String(message || ""));
 }
 
+// src/shared/chatCompression.ts
+var RECENT_TURNS_PROTECTED = 3;
+var COLLAPSED_MAX_BYTES = 2048;
+var TOOL_RESPONSE_BUDGET_CHARS = 5e4;
+var TAIL_LINES_KEPT = 30;
+var RETRIEVAL_EXEMPT = /* @__PURE__ */ new Set([
+  "read_file",
+  "search_files",
+  "search_content",
+  "web_fetch",
+  "recall",
+  "list_skills",
+  "find_in_files",
+  "file_stats",
+  "get_file_info"
+]);
+function graphemeTruncateToBytes(str, maxBytes, suffix = "") {
+  try {
+    const seg = new Intl.Segmenter("zh", { granularity: "grapheme" });
+    let kept = "";
+    let used = 0;
+    for (const { segment } of seg.segment(str)) {
+      const b = Buffer.byteLength(segment, "utf8");
+      if (used + b > maxBytes) break;
+      kept += segment;
+      used += b;
+    }
+    return kept + suffix;
+  } catch {
+    let kept = "";
+    let used = 0;
+    for (const ch of str) {
+      const b = Buffer.byteLength(ch, "utf8");
+      if (used + b > maxBytes) break;
+      kept += ch;
+      used += b;
+    }
+    return kept + suffix;
+  }
+}
+function collapseToolResponse(content, maxBytes = COLLAPSED_MAX_BYTES) {
+  if (Buffer.byteLength(content, "utf8") <= maxBytes) return content;
+  const suffix = `
+\u2026[\u8BE5\u8F6E\u5DE5\u5177\u8F93\u51FA\u5DF2\u6298\u53E0\uFF1A\u539F\u59CB ${Buffer.byteLength(content, "utf8")} \u5B57\u8282\u3002\u9700\u8981\u5B8C\u6574\u5185\u5BB9\u53EF\u91CD\u65B0\u8C03\u7528\u5DE5\u5177\uFF0C\u6216\u5728\u6587\u4EF6\u7A7A\u95F4\u4E2D\u67E5\u770B\u3002]`;
+  const budget = Math.max(0, maxBytes - Buffer.byteLength(suffix, "utf8"));
+  return graphemeTruncateToBytes(content, budget, suffix);
+}
+function collapseOlderToolResults(messages, protectedTurns = RECENT_TURNS_PROTECTED) {
+  const toolIdx = [];
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i].role === "tool") toolIdx.push(i);
+  }
+  if (toolIdx.length <= protectedTurns) return messages;
+  const cutoff = toolIdx[toolIdx.length - protectedTurns];
+  let modified = false;
+  const out = messages.map((m, i) => {
+    if (i >= cutoff || m.role !== "tool") return m;
+    if (typeof m.content !== "string") return m;
+    if (m.toolNameHint && RETRIEVAL_EXEMPT.has(m.toolNameHint)) return m;
+    const collapsed = collapseToolResponse(m.content);
+    if (collapsed === m.content) return m;
+    modified = true;
+    return { ...m, content: collapsed };
+  });
+  return modified ? out : messages;
+}
+function primaryOutput(content) {
+  if (content.startsWith("{") && content.endsWith("}")) {
+    try {
+      const obj = JSON.parse(content);
+      if (obj && typeof obj === "object") {
+        if (typeof obj.output === "string") return obj.output;
+        if (typeof obj.content === "string") return obj.content;
+      }
+    } catch {
+    }
+  }
+  return content;
+}
+function truncateKeepTail(content, tailLines = TAIL_LINES_KEPT) {
+  content = primaryOutput(content);
+  if (content.startsWith("[\u8F93\u51FA\u5DF2\u5F52\u6863")) return content;
+  const lines = content.split("\n");
+  if (lines.length <= tailLines) return content;
+  const omitted = lines.length - tailLines;
+  return `[\u8F93\u51FA\u5DF2\u5F52\u6863\uFF1A\u524D ${omitted} \u884C\u7701\u7565\uFF0C\u4FDD\u7559\u6700\u540E ${tailLines} \u884C\u3002\u5B8C\u6574\u5185\u5BB9\u53EF\u91CD\u65B0\u8C03\u7528\u5DE5\u5177\u83B7\u53D6\u3002]
+` + lines.slice(-tailLines).join("\n");
+}
+function archiveOldToolResults(messages, budgetChars = TOOL_RESPONSE_BUDGET_CHARS) {
+  let used = 0;
+  let modified = false;
+  const marks = new Array(messages.length).fill(null);
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role !== "tool") continue;
+    if (typeof m.content !== "string") continue;
+    used += m.content.length;
+    if (used > budgetChars && m.content.length > 500) {
+      marks[i] = truncateKeepTail(m.content);
+      modified = true;
+    }
+  }
+  if (!modified) return messages;
+  return messages.map((m, i) => marks[i] != null ? { ...m, content: marks[i] } : m);
+}
+function compressHistory(messages) {
+  return archiveOldToolResults(collapseOlderToolResults(messages));
+}
+
 // src/shared/agentLoop.ts
 var NeedsClientError = class extends Error {
   kind;
@@ -700,11 +809,11 @@ async function resumePendingTool(ctx, deps, messages, perf) {
     obj.status = result.success ? "done" : "error";
     obj.result = result.success ? clampToolResult(outText, toolCall.name) : "\u274C \u9519\u8BEF: " + result.error;
     if (result.changeId) obj.changeId = result.changeId;
-    messages.push({ role: "tool", tool_call_id: obj.id, content: obj.result });
+    messages.push({ role: "tool", tool_call_id: obj.id, content: obj.result, toolNameHint: toolCall.name });
   } catch (te) {
     obj.status = "error";
     obj.result = "\u274C \u9519\u8BEF: " + (te instanceof Error ? te.message : String(te));
-    messages.push({ role: "tool", tool_call_id: obj.id, content: obj.result });
+    messages.push({ role: "tool", tool_call_id: obj.id, content: obj.result, toolNameHint: toolCall.name });
   }
   obj.finished_at = (/* @__PURE__ */ new Date()).toISOString();
   events.onToolEnd?.(obj);
@@ -745,7 +854,7 @@ function prepareRoundMessages(ctx, messages, deps) {
     return copy;
   })();
   const budget = deps.contextBudget || Math.floor((Number(deps.contextWindow) || 0) * 0.8) || 0;
-  let sendMessages = wireMessages;
+  let sendMessages = compressHistory(wireMessages);
   if (budget > 0) {
     const used = totalTokens(sendMessages);
     if (used > budget * 0.8 && deps.microcompact !== false) {
@@ -759,7 +868,10 @@ function prepareRoundMessages(ctx, messages, deps) {
   if (ctx.wrapUp) {
     sendMessages = [...sendMessages, { role: "user", content: buildWrapUpNotice(ctx) }];
   }
-  return sendMessages;
+  return sendMessages.map((m) => {
+    const { toolNameHint: _hint, ...rest } = m;
+    return rest;
+  });
 }
 async function requestRound(deps, ctx, sendMessages, maxTokens, signal, perf) {
   const { events } = deps;
@@ -1012,7 +1124,7 @@ async function executePlans(ctx, deps, messages, plans, perf) {
     }
     const results = group.length === 1 ? [await execOne(group[0])] : await Promise.all(group.map(execOne));
     for (let k = 0; k < group.length; k++) {
-      messages.push({ role: "tool", tool_call_id: group[k].tc.id, content: results[k] });
+      messages.push({ role: "tool", tool_call_id: group[k].tc.id, content: results[k], toolNameHint: group[k].tc.name });
     }
   }
 }

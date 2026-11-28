@@ -56,6 +56,7 @@ const ShortcutsPanel = lazy(() => import('../panels/ShortcutsPanel'));
 const ExportPanel = lazy(() => import('../panels/ExportPanel'));
 const BackupPanel = lazy(() => import('../panels/BackupPanel'));
 const TodosPanel = lazy(() => import('../panels/TodosPanel'));
+const MissionsPanel = lazy(() => import('../panels/MissionsPanel'));
 const ComparePanel = lazy(() => import('../panels/ComparePanel'));
 const EmployeesPanel = lazy(() => import('../agents/EmployeesPanel'));
 const EmployeeChatTab = lazy(() => import('../agents/EmployeeChatTab'));
@@ -69,7 +70,9 @@ const LegalPage = lazy(() => import('../legal/LegalPage'));
 import LegalGate, { hasLegalConsent } from '../legal/LegalGate';
 import StarGate, { shouldShowStarGate } from './StarGate';
 const OnboardingTour = lazy(() => import('./OnboardingTour'));
-import { shouldShowTour } from './OnboardingTour';
+// v18.7.0：辅助函数从 ./tourGate 引入——此前从 './OnboardingTour' 具名静态导入
+// 会把引导组件整个并进首屏 chunk，上面的 lazy 形同虚设
+import { shouldShowTour } from './tourGate';
 import { effectiveBindings, matchesCombo, parseCombo, detectMac } from '../../shared/shortcuts';
 import { isMac as platformIsMac } from '../utils/platform';
 import AnnouncementBanner from './AnnouncementBanner';
@@ -727,7 +730,9 @@ function MainApp() {
   useEffect(() => {
     const api = (window as any).electronAPI
     if (!api?.onMenuAction) return
-    api.onMenuAction((action: string) => {
+    // v18.7.0：接收 preload 返回的退订函数——此前不清理，React.StrictMode 下
+    // effect 双挂载会注册两个 ipc 监听，dev 里每个菜单动作触发两次（Cmd+K 开了又关）
+    const off = api.onMenuAction((action: string) => {
       switch (action) {
         case 'settings': openTab('settings'); break
         case 'new-chat': handleCreateSessionRef.current?.(); break
@@ -745,6 +750,7 @@ function MainApp() {
         case 'open-homepage': window.open('https://deepseekv5.github.io/jutian-agent/', '_blank'); break
       }
     })
+    return () => { if (typeof off === 'function') off() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -909,6 +915,8 @@ function MainApp() {
         return <BackupPanel onClose={() => closeTab(tab.id)} />;
       case 'todos':
         return <TodosPanel onClose={() => closeTab(tab.id)} />;
+      case 'missions':
+        return <MissionsPanel onClose={() => closeTab(tab.id)} />;
       case 'compare':
         return <ComparePanel settings={settings} onClose={() => closeTab(tab.id)} />;
       case 'about':

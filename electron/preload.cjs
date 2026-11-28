@@ -19,8 +19,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   // ─── 原生菜单动作（v16.6.0）：macOS 顶栏菜单（设置 Cmd+, / 新建对话 / 模式切换 / 命令面板）转发渲染层 ───
+  // v18.7.0：返回退订函数（与 onStartCall/onScreenshot 同款约定），渲染层 effect 可正确清理，
+  // 否则 React.StrictMode 双挂载会重复注册监听
   onMenuAction: (callback) => {
-    ipcRenderer.on('menu-action', (_e, action) => callback(action))
+    const h = (_e, action) => callback(action)
+    ipcRenderer.on('menu-action', h)
+    return () => ipcRenderer.removeListener('menu-action', h)
   },
 
   // Loading page status listeners

@@ -7,7 +7,7 @@ import { describe, it, expect } from 'vitest'
 import {
   buildLoopContext, prepareRoundMessages, requestRound, streamRound,
   gateToolCalls, executePlans, clampToolResult, READONLY_TOOLS,
-  type AgentLoopDeps, type LoopMessage, type LoopToolCall,
+  type AgentLoopDeps, type LoopMessage,
 } from '../src/shared/agentLoop'
 import { createAgentPerf } from '../src/shared/agentPerf'
 
@@ -16,7 +16,6 @@ const BASE = 'https://api.example.com/v1'
 
 /** 构造最小 deps（callLLM 由用例覆写） */
 function makeDeps(over: Partial<AgentLoopDeps> = {}): AgentLoopDeps {
-  const noop = () => {}
   return {
     tools: [
       { name: 'read_file', description: 'r', parameters: { type: 'object' } },
@@ -51,12 +50,6 @@ function chatDelta(text: string): string {
 
 function toolCallDelta(id: string, name: string, argsPart: string): string {
   return JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id, function: { name, arguments: argsPart } }] } }] })
-}
-
-/** 跑一轮流式读取，返回 {toolCalls, roundContent} */
-function stream(lines: string[], ctx = buildLoopContext({ tools: [], callLLM: async () => sseResponse([]), runTool: async () => ({ success: true, output: '' }), isClientTool: () => false, events: {}, model: MODEL, apiBase: BASE })) {
-  const perf = createAgentPerf()
-  return streamRound(sseResponse(lines), ctx, makeDeps(), perf)
 }
 
 describe('buildLoopContext', () => {
@@ -137,6 +130,47 @@ describe('prepareRoundMessages', () => {
         }
       }
     }
+  })
+  it('旧轮非检索工具大输出被折叠，检索工具豁免，toolNameHint 不出网（v18.7.0 接线）', () => {
+    const d = makeDeps()
+    const ctx = buildLoopContext(d)
+    const big = '行'.repeat(4000) // 12000 字节 > 2KB 折叠阈值
+    const msgs: LoopMessage[] = [
+      { role: 'user', content: '开始' },
+      // 最早 2 条：落在保护区外，必被折叠
+      { role: 'assistant', content: undefined, tool_calls: [{ id: 'e1', type: 'function' as const, function: { name: 'shell', arguments: '{}' }, index: 0 }] },
+      { role: 'tool', tool_call_id: 'e1', content: big, toolNameHint: 'shell' },
+      { role: 'assistant', content: undefined, tool_calls: [{ id: 'e2', type: 'function' as const, function: { name: 'web_search', arguments: '{}' }, index: 0 }] },
+      { role: 'tool', tool_call_id: 'e2', content: big, toolNameHint: 'web_search' },
+      { role: 'assistant', content: undefined, tool_calls: [{ id: 's1', type: 'function' as const, function: { name: 'shell', arguments: '{}' }, index: 0 }, { id: 'r1', type: 'function' as const, function: { name: 'read_file', arguments: '{}' }, index: 1 }] },
+      { role: 'tool', tool_call_id: 's1', content: big, toolNameHint: 'shell' },
+      { role: 'tool', tool_call_id: 'r1', content: big, toolNameHint: 'read_file' },
+      // 最后 3 条工具响应（s0/s2/w0）受「最近 3 条」保护
+      { role: 'assistant', content: undefined, tool_calls: [{ id: 's0', type: 'function' as const, function: { name: 'shell', arguments: '{}' }, index: 0 }] },
+      { role: 'tool', tool_call_id: 's0', content: big, toolNameHint: 'shell' },
+      { role: 'assistant', content: undefined, tool_calls: [{ id: 's2', type: 'function' as const, function: { name: 'shell', arguments: '{}' }, index: 0 }] },
+      { role: 'tool', tool_call_id: 's2', content: big, toolNameHint: 'shell' },
+      { role: 'assistant', content: undefined, tool_calls: [{ id: 'w0', type: 'function' as const, function: { name: 'web_search', arguments: '{}' }, index: 0 }] },
+      { role: 'tool', tool_call_id: 'w0', content: big, toolNameHint: 'web_search' },
+      { role: 'user', content: '继续' },
+    ]
+    const out = prepareRoundMessages(ctx, msgs, d)
+    const byId = new Map(out.map(m => [String((m as { tool_call_id?: string }).tool_call_id || ''), String(m.content ?? '')]))
+    // 保护区外的大输出（shell/web_search 非检索）被折叠且带标记
+    expect(byId.get('e1')!.length).toBeLessThan(big.length)
+    expect(byId.get('e1')).toContain('已折叠')
+    expect(byId.get('e2')).toContain('已折叠')
+    expect(byId.get('s1')).toContain('已折叠')
+    // 检索类 read_file 豁免（原文保留）
+    expect(byId.get('r1')).toBe(big)
+    // 最近 3 条工具响应受保护（原文保留）
+    expect(byId.get('s0')).toBe(big)
+    expect(byId.get('s2')).toBe(big)
+    expect(byId.get('w0')).toBe(big)
+    // 内部提示字段不得出网
+    expect(out.every(m => !('toolNameHint' in m))).toBe(true)
+    // 落库历史不被污染（折叠只作用于本次请求副本）
+    expect(msgs.find(m => (m as { tool_call_id?: string }).tool_call_id === 'e1')?.content).toBe(big)
   })
 })
 
@@ -414,7 +448,7 @@ describe('executePlans', () => {
     const mk = (id: string) => ({ tc: { id, name: 'read_file', arguments: `{"path":"${id}"}` }, obj: { id, name: 'read_file', arguments: `{"path":"${id}"}`, status: 'running' as const, started_at: '' } })
     const plans = [mk('a'), mk('b'), mk('c')]
     await executePlans(ctx, makeDeps({
-      runTool: async (name, args) => ({ success: true, output: 'out:' + String((args as any).path) }),
+      runTool: async (name, args) => ({ success: true, output: 'out:' + String((args as { path?: unknown }).path) }),
     }), msgs, plans, perf)
     const toolMsgs = msgs.filter(m => m.role === 'tool')
     expect(toolMsgs.map(m => m.content)).toEqual(['out:a', 'out:b', 'out:c'])

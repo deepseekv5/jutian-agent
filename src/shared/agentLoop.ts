@@ -28,6 +28,7 @@ import { checkRoundLimit, checkRepeatCall, callSignature, bumpToolUse, toolUseHi
 import { shouldRetryHttp, backoffMs, MAX_ATTEMPTS } from './retry'
 import { buildToolsBlock, parseHermesToolCalls, stripToolCallBlocks, shouldInjectHermes } from './hermesTools'
 import { truncateForBudget, microcompact, totalTokens, isContextOverflowError, CLEARABLE_TOOLS, type BudgetMessage } from './contextBudget'
+import { compressHistory } from './chatCompression'
 
 /* ─── 对外类型 ─── */
 
@@ -275,11 +276,11 @@ async function resumePendingTool(
     obj.status = result.success ? 'done' : 'error'
     obj.result = result.success ? clampToolResult(outText, toolCall.name) : ('❌ 错误: ' + result.error)
     if (result.changeId) obj.changeId = result.changeId
-    messages.push({ role: 'tool', tool_call_id: obj.id, content: obj.result })
+    messages.push({ role: 'tool', tool_call_id: obj.id, content: obj.result, toolNameHint: toolCall.name })
   } catch (te) {
     obj.status = 'error'
     obj.result = '❌ 错误: ' + (te instanceof Error ? te.message : String(te))
-    messages.push({ role: 'tool', tool_call_id: obj.id, content: obj.result })
+    messages.push({ role: 'tool', tool_call_id: obj.id, content: obj.result, toolNameHint: toolCall.name })
   }
   obj.finished_at = new Date().toISOString()
   events.onToolEnd?.(obj)
@@ -335,7 +336,11 @@ export function prepareRoundMessages(
 
   // 上下文预算（v14.5）：超预算先清老工具结果，再按 token 裁剪
   const budget = deps.contextBudget || Math.floor((Number(deps.contextWindow) || 0) * 0.8) || 0
-  let sendMessages = wireMessages as BudgetMessage[]
+  // 旧轮工具响应折叠 + 反向预算（v18.7.0 接线 v13.9.2 chatCompression 引擎）：
+  // 只作用于本次请求副本、不动落库历史；保护最近 3 轮 + 检索类工具豁免；
+  // 折叠结果幂等（压缩一次后文本稳定，前缀缓存友好）。
+  // 先于 microcompact——折叠是「保留摘要」，清空是「整条占位」，先廉后贵。
+  let sendMessages = compressHistory(wireMessages as unknown as Array<BudgetMessage & { content: string }>) as BudgetMessage[]
   if (budget > 0) {
     const used = totalTokens(sendMessages)
     if (used > budget * 0.8 && deps.microcompact !== false) {
@@ -352,7 +357,13 @@ export function prepareRoundMessages(
   if (ctx.wrapUp) {
     sendMessages = [...sendMessages, { role: 'user', content: buildWrapUpNotice(ctx) }]
   }
-  return sendMessages
+  // 剥离内部提示字段：toolNameHint 仅供压缩豁免判定（v18.7.0），不发给 API。
+  // 落库历史保留 hint（NeedsClientError 中断续跑后豁免判定仍有效），只在出网前摘除。
+  return sendMessages.map((m) => {
+    const { toolNameHint: _hint, ...rest } = m as BudgetMessage & { toolNameHint?: string }
+    void _hint
+    return rest as BudgetMessage
+  })
 }
 
 /** 带重试的 LLM 请求：网络异常与 429/5xx 退避重试；只在「头到手、未读流」阶段重试。
@@ -632,7 +643,7 @@ export async function executePlans(
     if (group.length === 0) { group.push(plans[i]); i++ } // 有副作用：单发串行
     const results = group.length === 1 ? [await execOne(group[0])] : await Promise.all(group.map(execOne))
     for (let k = 0; k < group.length; k++) {
-      messages.push({ role: 'tool', tool_call_id: group[k].tc.id, content: results[k] })
+      messages.push({ role: 'tool', tool_call_id: group[k].tc.id, content: results[k], toolNameHint: group[k].tc.name })
     }
   }
 }

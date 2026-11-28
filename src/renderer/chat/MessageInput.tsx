@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
+import { useState, useRef, useEffect, useCallback, useMemo, memo } from 'react'
 import { useTheme } from '../hooks/useTheme'
 import { useLanguage } from '../hooks/useLanguage'
 import type { AttachedFile, Message, Settings } from '../types'
@@ -170,7 +170,7 @@ function ComposerStatusBar({ chatMode, modelLabel, workDir, disabled, engine, on
   )
 }
 
-export default function MessageInput({ onSend, onOpenResearch, planMode, onTogglePlanMode, disabled, currentModel, onModelChange, messages, settings, queueCount = 0, queueItems, onRemoveQueued, incomingScreenshot, onScreenshotConsumed, sessionId }: Props) {
+function MessageInput({ onSend, onOpenResearch, planMode, onTogglePlanMode, disabled, currentModel, onModelChange, messages, settings, queueCount = 0, queueItems, onRemoveQueued, incomingScreenshot, onScreenshotConsumed, sessionId }: Props) {
   // 草稿恢复（v12.1）：切会话或意外关窗后不丢正在打的内容
   const [value, setValue] = useState(() => readDraft(sessionId || ''))
   // 输入统计（v12.1）：字数 / 估算 token / 估算花费，随输入实时更新
@@ -2004,3 +2004,26 @@ export default function MessageInput({ onSend, onOpenResearch, planMode, onToggl
     </div>
   )
 }
+
+// 性能（v18.7.0）：输入框是 2000 行的重组件，流式期间 useChat 每 ~50ms flush 一次
+// setMessages 都会让它全量重渲染。它对 messages 的唯一用途是「上下文 token 估算」
+// 的缓存键（msgCountKey = messages.length，见 historyTokensRef）——条数不变时估算值
+// 本来就不重算。因此比较器把「长度相同的 messages」视为相等：逐字增长不再触发
+// 输入框重渲染；条数变化或任一其他 prop 变化仍正常重渲染（显示结果与之前逐 flush
+// 重渲染完全一致）。配套：ChatTab 侧 onTogglePlanMode 已提成稳定引用。
+function messageInputPropsEqual(a: Props, b: Props): boolean {
+  if ((a.messages?.length ?? 0) !== (b.messages?.length ?? 0)) return false
+  const ka = a as unknown as Record<string, unknown>
+  const kb = b as unknown as Record<string, unknown>
+  for (const k of Object.keys(ka)) {
+    if (k === 'messages') continue
+    if (!Object.is(ka[k], kb[k])) return false
+  }
+  for (const k of Object.keys(kb)) {
+    if (k === 'messages') continue
+    if (!(k in ka)) return false
+  }
+  return true
+}
+
+export default memo(MessageInput, messageInputPropsEqual)

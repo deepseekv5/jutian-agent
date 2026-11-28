@@ -90,6 +90,115 @@ async function* ssePayloads(body) {
   }
 }
 
+// src/shared/chatCompression.ts
+var RECENT_TURNS_PROTECTED = 3;
+var COLLAPSED_MAX_BYTES = 2048;
+var TOOL_RESPONSE_BUDGET_CHARS = 5e4;
+var TAIL_LINES_KEPT = 30;
+var RETRIEVAL_EXEMPT = /* @__PURE__ */ new Set([
+  "read_file",
+  "search_files",
+  "search_content",
+  "web_fetch",
+  "recall",
+  "list_skills",
+  "find_in_files",
+  "file_stats",
+  "get_file_info"
+]);
+function graphemeTruncateToBytes(str, maxBytes, suffix = "") {
+  try {
+    const seg = new Intl.Segmenter("zh", { granularity: "grapheme" });
+    let kept = "";
+    let used = 0;
+    for (const { segment } of seg.segment(str)) {
+      const b = Buffer.byteLength(segment, "utf8");
+      if (used + b > maxBytes) break;
+      kept += segment;
+      used += b;
+    }
+    return kept + suffix;
+  } catch {
+    let kept = "";
+    let used = 0;
+    for (const ch of str) {
+      const b = Buffer.byteLength(ch, "utf8");
+      if (used + b > maxBytes) break;
+      kept += ch;
+      used += b;
+    }
+    return kept + suffix;
+  }
+}
+function collapseToolResponse(content, maxBytes = COLLAPSED_MAX_BYTES) {
+  if (Buffer.byteLength(content, "utf8") <= maxBytes) return content;
+  const suffix = `
+\u2026[\u8BE5\u8F6E\u5DE5\u5177\u8F93\u51FA\u5DF2\u6298\u53E0\uFF1A\u539F\u59CB ${Buffer.byteLength(content, "utf8")} \u5B57\u8282\u3002\u9700\u8981\u5B8C\u6574\u5185\u5BB9\u53EF\u91CD\u65B0\u8C03\u7528\u5DE5\u5177\uFF0C\u6216\u5728\u6587\u4EF6\u7A7A\u95F4\u4E2D\u67E5\u770B\u3002]`;
+  const budget = Math.max(0, maxBytes - Buffer.byteLength(suffix, "utf8"));
+  return graphemeTruncateToBytes(content, budget, suffix);
+}
+function collapseOlderToolResults(messages, protectedTurns = RECENT_TURNS_PROTECTED) {
+  const toolIdx = [];
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i].role === "tool") toolIdx.push(i);
+  }
+  if (toolIdx.length <= protectedTurns) return messages;
+  const cutoff = toolIdx[toolIdx.length - protectedTurns];
+  let modified = false;
+  const out = messages.map((m, i) => {
+    if (i >= cutoff || m.role !== "tool") return m;
+    if (typeof m.content !== "string") return m;
+    if (m.toolNameHint && RETRIEVAL_EXEMPT.has(m.toolNameHint)) return m;
+    const collapsed = collapseToolResponse(m.content);
+    if (collapsed === m.content) return m;
+    modified = true;
+    return { ...m, content: collapsed };
+  });
+  return modified ? out : messages;
+}
+function primaryOutput(content) {
+  if (content.startsWith("{") && content.endsWith("}")) {
+    try {
+      const obj = JSON.parse(content);
+      if (obj && typeof obj === "object") {
+        if (typeof obj.output === "string") return obj.output;
+        if (typeof obj.content === "string") return obj.content;
+      }
+    } catch {
+    }
+  }
+  return content;
+}
+function truncateKeepTail(content, tailLines = TAIL_LINES_KEPT) {
+  content = primaryOutput(content);
+  if (content.startsWith("[\u8F93\u51FA\u5DF2\u5F52\u6863")) return content;
+  const lines = content.split("\n");
+  if (lines.length <= tailLines) return content;
+  const omitted = lines.length - tailLines;
+  return `[\u8F93\u51FA\u5DF2\u5F52\u6863\uFF1A\u524D ${omitted} \u884C\u7701\u7565\uFF0C\u4FDD\u7559\u6700\u540E ${tailLines} \u884C\u3002\u5B8C\u6574\u5185\u5BB9\u53EF\u91CD\u65B0\u8C03\u7528\u5DE5\u5177\u83B7\u53D6\u3002]
+` + lines.slice(-tailLines).join("\n");
+}
+function archiveOldToolResults(messages, budgetChars = TOOL_RESPONSE_BUDGET_CHARS) {
+  let used = 0;
+  let modified = false;
+  const marks = new Array(messages.length).fill(null);
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role !== "tool") continue;
+    if (typeof m.content !== "string") continue;
+    used += m.content.length;
+    if (used > budgetChars && m.content.length > 500) {
+      marks[i] = truncateKeepTail(m.content);
+      modified = true;
+    }
+  }
+  if (!modified) return messages;
+  return messages.map((m, i) => marks[i] != null ? { ...m, content: marks[i] } : m);
+}
+function compressHistory(messages) {
+  return archiveOldToolResults(collapseOlderToolResults(messages));
+}
+
 // src/shared/toolCallStream.ts
 function normIndex(v) {
   return typeof v === "number" && Number.isFinite(v) ? v : 0;
@@ -640,7 +749,7 @@ var ModelFallback = class {
 // src/shared/ultra/chatCompression.ts
 var DEFAULT_COMPRESSION_TOKEN_THRESHOLD = 0.5;
 var COMPRESSION_PRESERVE_THRESHOLD = 0.3;
-var RECENT_TURNS_PROTECTED = 3;
+var RECENT_TURNS_PROTECTED2 = 3;
 var COLLAPSE_HISTORY_BYTE_THRESHOLD = 256 * 1024;
 var COLLAPSED_FUNCTION_RESPONSE_MAX_BYTES = 2 * 1024;
 function estimateTokens(text) {
@@ -659,7 +768,7 @@ function needsCompression(messages, contextWindow, threshold = DEFAULT_COMPRESSI
   if (!contextWindow || contextWindow <= 0) return false;
   return estimateMessagesTokens(messages) / contextWindow >= threshold;
 }
-function findCompressSplitPoint(messages, preserve = COMPRESSION_PRESERVE_THRESHOLD, protectTurns = RECENT_TURNS_PROTECTED) {
+function findCompressSplitPoint(messages, preserve = COMPRESSION_PRESERVE_THRESHOLD, protectTurns = RECENT_TURNS_PROTECTED2) {
   const floor = Math.floor(messages.length * preserve);
   let protectedFrom = messages.length;
   let userTurns = 0;
@@ -984,7 +1093,11 @@ function buildRequestBody(messages, toolsSchema, opts) {
   }
   const body = {
     model: opts.model,
-    messages: opts.wrapUp ? [...msgs, { role: "user", content: "\u5DF2\u63A5\u8FD1\u672C\u8F6E\u5DE5\u5177\u8C03\u7528\u4E0A\u9650\uFF0C\u8BF7\u57FA\u4E8E\u5DF2\u6709\u7ED3\u679C\u76F4\u63A5\u7ED9\u51FA\u6700\u7EC8\u7B54\u590D\uFF0C\u4E0D\u8981\u518D\u8C03\u7528\u5DE5\u5177\u3002" }] : msgs,
+    // toolNameHint 是内部压缩豁免提示（v18.7.0），只落库不出网
+    messages: (opts.wrapUp ? [...msgs, { role: "user", content: "\u5DF2\u63A5\u8FD1\u672C\u8F6E\u5DE5\u5177\u8C03\u7528\u4E0A\u9650\uFF0C\u8BF7\u57FA\u4E8E\u5DF2\u6709\u7ED3\u679C\u76F4\u63A5\u7ED9\u51FA\u6700\u7EC8\u7B54\u590D\uFF0C\u4E0D\u8981\u518D\u8C03\u7528\u5DE5\u5177\u3002" }] : msgs).map((m) => {
+      const { toolNameHint: _hint, ...rest } = m;
+      return rest;
+    }),
     stream: true
   };
   if (toolsSchema.length) {
@@ -1082,6 +1195,11 @@ function prepareUltraMessages(ctx, messages, deps, mode) {
       if (!ctx.allToolCalls.some((t) => t.id === p.toolCall.id)) ctx.allToolCalls.push({ ...p.toolCall, status: p.decision ? "error" : "done" });
     }
     return { reqMessages: messages, overflow: false };
+  }
+  const slimmed = compressHistory(messages);
+  if (slimmed !== messages) {
+    messages.length = 0;
+    messages.push(...slimmed);
   }
   const tokenCount = estimateMessagesTokens(messages);
   if (tokenCount >= ctx.contextWindow * 0.92) return { reqMessages: messages, overflow: true };
@@ -1287,7 +1405,7 @@ async function executeUltraPlans(ctx, deps, messages, plans) {
         ctx.stuck.push({ kind: failed ? "error" : "observation", sig: toolFingerprint(p.tc.name, outcome.output.slice(0, 80)), ok: !failed });
         if (failed) ctx.sandbox.onSandboxDenial();
         const __content = __exec.image ? toolContentWithImage(outText + (toolUseHint(ctx.toolUseCounter, p.tc.name) ? "\n" + toolUseHint(ctx.toolUseCounter, p.tc.name) : ""), __exec.image) : outText + (toolUseHint(ctx.toolUseCounter, p.tc.name) ? "\n" + toolUseHint(ctx.toolUseCounter, p.tc.name) : "");
-        messages.push({ role: "tool", tool_call_id: p.tc.id, content: __content });
+        messages.push({ role: "tool", tool_call_id: p.tc.id, content: __content, toolNameHint: p.tc.name });
       }));
     }
   });

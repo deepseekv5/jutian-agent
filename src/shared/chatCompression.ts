@@ -92,6 +92,8 @@ export function collapseOlderToolResults<T extends SlimToolMsg>(messages: T[], p
   let modified = false
   const out = messages.map((m, i) => {
     if (i >= cutoff || m.role !== 'tool') return m
+    // 多模态等非文本内容（Ultra 截图工具产出）不折叠
+    if (typeof m.content !== 'string') return m
     if (m.toolNameHint && RETRIEVAL_EXEMPT.has(m.toolNameHint)) return m
     const collapsed = collapseToolResponse(m.content)
     if (collapsed === m.content) return m
@@ -141,6 +143,8 @@ export function archiveOldToolResults<T extends SlimToolMsg>(messages: T[], budg
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
     if (m.role !== 'tool') continue
+    // 多模态等非文本内容不参与预算与截尾
+    if (typeof m.content !== 'string') continue
     used += m.content.length
     if (used > budgetChars && m.content.length > 500) {
       marks[i] = truncateKeepTail(m.content)

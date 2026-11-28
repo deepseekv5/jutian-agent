@@ -214,7 +214,16 @@ export default function ChatView({ messages, streamingId, chatMode = 'general', 
   const [gallery, setGallery] = useState<{ open: boolean; cur: number }>({ open: false, cur: 0 })
   const effectiveWindow = msgWindow ?? (messages.length > 200 ? 30 : messages.length)
 
+  // 性能（v18.7.0）：此前 useMemo([messages]) 在流式期间每 ~50ms flush 都对全部消息
+  // 正文跑一遍图片正则（O(全部消息字符数)），长会话流式时是纯浪费。
+  // 图片链接实际随「新增消息」或「流式结束」出现——条数不变且正在流式时直接复用
+  // 上次结果，条数变化或流结束才重扫（可见结果与逐 flush 重扫一致）。
+  const galleryCacheRef = useRef<{ count: number; images: string[] }>({ count: -1, images: [] })
   const galleryImages = useMemo(() => {
+    const cache = galleryCacheRef.current
+    const countChanged = cache.count !== messages.length
+    cache.count = messages.length
+    if (!countChanged && streamingId !== null) return cache.images
     const out: string[] = []
     const re = /!\[[^\]]*\]\((data:image\/[a-z+]+;base64,[^)]+|https?:\/\/[^)\s]+\.(?:png|jpe?g|gif|webp)(?:\?[^)\s]*)?|\/api\/gallery\/file\/[^)\s]+\.(?:png|jpe?g|gif|webp))\)/gi
     for (const msg of messages) {
@@ -223,8 +232,9 @@ export default function ChatView({ messages, streamingId, chatMode = 'general', 
       re.lastIndex = 0
       while ((m2 = re.exec(text))) { if (!out.includes(m2[1])) out.push(m2[1]) }
     }
+    cache.images = out
     return out
-  }, [messages])
+  }, [messages, streamingId])
   useEffect(() => {
     if (!gallery.open) return
     const h = (e: KeyboardEvent) => {

@@ -8,8 +8,6 @@ import { useLanguage } from '../hooks/useLanguage'
  * 再看入口：设置 → 关于「重看新手引导」。
  */
 
-export const TOUR_KEY = 'lyclaw_tour_done'
-
 interface Step {
   /** 目标元素选择器；为空则居中展示 */
   selector?: string
@@ -56,12 +54,10 @@ const STEPS: Step[] = [
   },
 ]
 
-export function shouldShowTour(): boolean {
-  try { return localStorage.getItem(TOUR_KEY) !== '1' } catch { return false }
-}
-export function markTourDone(): void {
-  try { localStorage.setItem(TOUR_KEY, '1') } catch {}
-}
+// v18.7.0：门槛判断拆到 ./tourGate——App 首屏只引那个小模块，
+// 本组件（含步骤表）才真正留在 lazy chunk（具名静态导入会把整个文件并进首屏）
+export { TOUR_KEY, shouldShowTour, markTourDone } from './tourGate'
+import { markTourDone } from './tourGate'
 
 export default function OnboardingTour({ onDone }: { onDone: () => void }) {
   const { c } = useTheme()

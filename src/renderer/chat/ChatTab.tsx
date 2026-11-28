@@ -119,6 +119,14 @@ function ChatTab({ sessionId, settings, onTitleGenerated, onAiTitle, onOpenBrows
   const { messages, streamingId, error, send, abort, rollbackTo, editMessage, regenerateMessage, goal, stopGoal, plan, clearPlan, planMode, setPlanMode: enterPlanMode, approvePlan, exitPlanMode, pendingPlanResume, planApproved } = useChat(sessionId, chatSettings, (firstMsg: string) => onTitleGenerated(sessionId, firstMsg), onAiTitle)
   const sendRef = useRef(send)
   sendRef.current = send
+  // 性能（v18.7.0）：MessageInput 已 memo 化，onTogglePlanMode 必须是稳定引用，
+  // 否则流式每 flush 新建的闭包会击穿 memo。planMode 走 ref 读最新值
+  // （enterPlanMode/exitPlanMode 在 useChat 内是 [] 依赖的稳定回调）。
+  const planModeRef = useRef(planMode)
+  planModeRef.current = planMode
+  const handleTogglePlanMode = useCallback(() => {
+    if (planModeRef.current) exitPlanMode(); else enterPlanMode()
+  }, [enterPlanMode, exitPlanMode])
   // 同理给消息操作用 ref 包一层：下面传给 ChatView 的回调因此是全稳定引用，
   // MessageBubble 的 memo 才能在流式期间真正挡住重渲染
   const regenerateRef = useRef(regenerateMessage)
@@ -460,7 +468,7 @@ function ChatTab({ sessionId, settings, onTitleGenerated, onAiTitle, onOpenBrows
                   onSend={handleSendQueued}
                   onOpenResearch={onOpenResearch}
                   planMode={planMode}
-                  onTogglePlanMode={() => (planMode ? exitPlanMode() : enterPlanMode())}
+                  onTogglePlanMode={handleTogglePlanMode}
                   queueCount={queue.length}
                   currentModel={chatSettings.model}
                   onModelChange={onModelChange}
@@ -506,7 +514,7 @@ function ChatTab({ sessionId, settings, onTitleGenerated, onAiTitle, onOpenBrows
                 onSend={handleSendQueued}
                   onOpenResearch={onOpenResearch}
                   planMode={planMode}
-                  onTogglePlanMode={() => (planMode ? exitPlanMode() : enterPlanMode())}
+                  onTogglePlanMode={handleTogglePlanMode}
                 queueCount={queue.length}
                 queueItems={queue}
                 onRemoveQueued={removeQueued}

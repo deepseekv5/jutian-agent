@@ -28,6 +28,7 @@
  * UltraDeps 形状零改动（serve.cjs bundle 与测试都依赖）。
  */
 import { ssePayloads } from './sse'
+import { compressHistory } from './chatCompression'
 import { parseToolCallsFromDelta, accumulateToolCallDelta, adoptNonStreamToolCalls, toolCallsToArray } from './toolCallStream'
 import { clampToolResult, buildUpstreamError } from './agentLoop'
 import { checkRepeatCall, callSignature, bumpToolUse, toolUseHint } from './toolLoopGuard'
@@ -145,7 +146,12 @@ function buildRequestBody(messages: UltraMessage[], toolsSchema: { type: 'functi
   }
   const body: Record<string, unknown> = {
     model: opts.model,
-    messages: opts.wrapUp ? [...msgs, { role: 'user', content: '已接近本轮工具调用上限，请基于已有结果直接给出最终答复，不要再调用工具。' }] : msgs,
+    // toolNameHint 是内部压缩豁免提示（v18.7.0），只落库不出网
+    messages: (opts.wrapUp ? [...msgs, { role: 'user', content: '已接近本轮工具调用上限，请基于已有结果直接给出最终答复，不要再调用工具。' }] : msgs).map((m) => {
+      const { toolNameHint: _hint, ...rest } = m as UltraMessage & { toolNameHint?: string }
+      void _hint
+      return rest
+    }),
     stream: true,
   }
   if (toolsSchema.length) {
@@ -299,6 +305,13 @@ export function prepareUltraMessages(ctx: UltraContext, messages: UltraMessage[]
 
   // 上下文整理（v16.0.0 合并扫描）：此前 willOverflow + compress(needsCompression) + trimToBudget
   // 各全量扫一遍消息；现在一次 estimate 复用，压缩/裁剪各只在触发时执行。
+  // v18.7.0：先做旧轮工具响应折叠+反向预算（chatCompression 引擎，保护最近 3 轮/
+  // 检索豁免/多模态跳过）——比 50% 整对话压缩更早介入，直接压慢 token 增长速度。
+  const slimmed = compressHistory(messages as unknown as Array<{ role: string; content: string; toolNameHint?: string }>)
+  if (slimmed !== (messages as unknown as Array<{ role: string; content: string; toolNameHint?: string }>)) {
+    messages.length = 0
+    messages.push(...(slimmed as UltraMessage[]))
+  }
   const tokenCount = estimateMessagesTokens(messages as Array<{ role: string; content?: string }>)
   if (tokenCount >= ctx.contextWindow * 0.92) return { reqMessages: messages, overflow: true }
   if (tokenCount / ctx.contextWindow >= 0.5) {
@@ -495,7 +508,7 @@ export async function executeUltraPlans(ctx: UltraContext, deps: UltraDeps, mess
         const __content = __exec.image
           ? toolContentWithImage(outText + (toolUseHint(ctx.toolUseCounter, p.tc.name) ? '\n' + toolUseHint(ctx.toolUseCounter, p.tc.name) : ''), __exec.image)
           : outText + (toolUseHint(ctx.toolUseCounter, p.tc.name) ? '\n' + toolUseHint(ctx.toolUseCounter, p.tc.name) : '')
-        messages.push({ role: 'tool', tool_call_id: p.tc.id, content: __content })
+        messages.push({ role: 'tool', tool_call_id: p.tc.id, content: __content, toolNameHint: p.tc.name })
       }))
     }
   })
