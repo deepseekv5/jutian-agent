@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback, useMemo , lazy, Suspense} from 'react'
+import { useState, useRef, useEffect, useCallback, useMemo, memo, lazy, Suspense} from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { useTheme } from '../hooks/useTheme'
@@ -51,9 +51,15 @@ function exportSessionMarkdown(messages: Message[]) {
 }
 
 /** 对话侧边面板：辅助对话 / 审查 / 文件 / 终端 / 浏览器 / 子Agent */
-export default function ChatSidePanel({ workDir, mainMessages, settings, tab, onTabChange }: Props) {
+function ChatSidePanel({ workDir, mainMessages, settings, tab, onTabChange }: Props) {
   const { c } = useTheme()
   const { lang } = useLanguage()
+  // 性能（v18.7.1）：流式期间 useChat 每 ~50ms flush 一次 setMessages，此前每 flush
+  // 都让本组件（661 行）全量重渲染。memo 比较「长度相同的 messages」视为相等——
+  // 逐字增长不再触发重渲染。「点击时读最新」的两处消费（导出 / 审查）改走 ref，
+  // 保证导出与审查拿到的是点击瞬间的完整内容而非挂载快照。
+  const mainMessagesRef = useRef(mainMessages)
+  mainMessagesRef.current = mainMessages
   // v16.4.1：8 个 tab 挤 340px 出现常驻横向滚动条（与内容区滚动条叠加成双条）——
   // 高频 5 个留主列，其余收进「更多」下拉
   const [moreOpen, setMoreOpen] = useState(false)
@@ -82,7 +88,7 @@ export default function ChatSidePanel({ workDir, mainMessages, settings, tab, on
       {/* 面板标签：主列 + 更多 */}
       <div className="h-9 flex items-center gap-0.5 px-2 border-b shrink-0 whitespace-nowrap" style={{ borderColor: c.borderLight }}>
         <button
-          onClick={() => exportSessionMarkdown(mainMessages)}
+          onClick={() => exportSessionMarkdown(mainMessagesRef.current)}
           title="导出当前对话为 Markdown"
           className="mr-1 w-6 h-6 rounded-md grid place-items-center transition-colors"
           style={{ color: c.textTertiary }}
@@ -122,7 +128,7 @@ export default function ChatSidePanel({ workDir, mainMessages, settings, tab, on
 
       <div className="flex-1 min-h-0 flex flex-col">
         {tab === 'assistant' && <AssistantChat settings={settings} workDir={workDir} />}
-        {tab === 'review' && <ReviewChat mainMessages={mainMessages} settings={settings} />}
+        {tab === 'review' && <ReviewChat messagesRef={mainMessagesRef} settings={settings} />}
         {tab === 'files' && <FilesPane workDir={workDir} />}
         {tab === 'terminal' && <TerminalPanel cwd={workDir || undefined as any} />}
         {tab === 'browser' && <BrowserPane />}
@@ -491,7 +497,9 @@ function AssistantChat({ settings, workDir }: { settings: Settings; workDir: str
 }
 
 // ─── 审查：让 AI 审查当前主对话（内容/风险/改进建议）───
-function ReviewChat({ mainMessages, settings }: { mainMessages: Message[]; settings: Settings }) {
+// v18.7.1：mainMessages 改传 ref——审查只在点击瞬间需要最新内容，
+// 传引用可让父组件在流式期间（条数不变）安全跳过重渲染。
+function ReviewChat({ messagesRef, settings }: { messagesRef: React.MutableRefObject<Message[]>; settings: Settings }) {
   const { c } = useTheme()
   const [result, setResult] = useState('')
   const [busy, setBusy] = useState(false)
@@ -502,6 +510,7 @@ function ReviewChat({ mainMessages, settings }: { mainMessages: Message[]; setti
 
   const runReview = useCallback(async () => {
     if (busy) return
+    const mainMessages = messagesRef.current
     const msgs = scope === 'last' ? mainMessages.slice(-6) : mainMessages.slice(-30)
     if (msgs.length === 0) { setResult('当前对话还没有内容。'); return }
     setBusy(true)
@@ -549,7 +558,7 @@ function ReviewChat({ mainMessages, settings }: { mainMessages: Message[]; setti
     }
     abortRef.current = null
     setBusy(false)
-  }, [mainMessages, scope, busy, settings])
+  }, [messagesRef, scope, busy, settings])
 
   // 简易 markdown 渲染（标题/列表/粗体）
   const renderMd = (text: string) => text.split('\n').map((line, i) => {
@@ -659,3 +668,23 @@ function BrowserPane() {
     </div>
   )
 }
+
+// 性能（v18.7.1）：messages 长度相同视为相等（与 MessageInput 同款模式）。
+// 「点击时读最新」的消费（导出/审查）已改走 ref，不受跳过影响；
+// stats 页签的统计值在流式期间（条数不变时）暂停跳动，切页签/条数变化/流结束即刷新。
+function chatSidePanelPropsEqual(a: Props, b: Props): boolean {
+  if ((a.mainMessages?.length ?? 0) !== (b.mainMessages?.length ?? 0)) return false
+  const ka = a as unknown as Record<string, unknown>
+  const kb = b as unknown as Record<string, unknown>
+  for (const k of Object.keys(ka)) {
+    if (k === 'mainMessages') continue
+    if (!Object.is(ka[k], kb[k])) return false
+  }
+  for (const k of Object.keys(kb)) {
+    if (k === 'mainMessages') continue
+    if (!(k in ka)) return false
+  }
+  return true
+}
+
+export default memo(ChatSidePanel, chatSidePanelPropsEqual)
