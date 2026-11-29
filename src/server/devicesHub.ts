@@ -982,13 +982,15 @@ export class DeviceHub {
    * 目标 host」；共用一份 Map 会让「某手机 IP 配对失败 4 次」误伤「向该 IP 发起
    * 接入」的合法场景。
    */
-  async proxyPair(input: PeerInput & { code?: unknown }): Promise<{ ok: true; peer: PeerPublic } | { ok: false; status: number; error: string; retryAfterMs?: number }> {
+  async proxyPair(input: PeerInput & { code?: unknown; auto?: boolean }): Promise<{ ok: true; peer: PeerPublic } | { ok: false; status: number; error: string; retryAfterMs?: number }> {
     const host = normalizePeerHost(String(input.host == null ? "" : input.host))
     const port = Math.floor(Number(input.port))
     const code = String(input.code == null ? "" : input.code).trim()
     const name = String(input.name == null ? "" : input.name).trim().slice(0, 64)
+    const auto = input.auto === true
     if (!host || !Number.isFinite(port) || port < 1 || port > 65535) return { ok: false, status: 400, error: "缺少 host 或端口不合法" }
-    if (!/^\d{6}$/.test(code)) return { ok: false, status: 400, error: "配对码格式不正确（应为 6 位数字）" }
+    // v18.9.1 自动组网：auto=true 时免码（对端也开了自动组网才接受）
+    if (!auto && !/^\d{6}$/.test(code)) return { ok: false, status: 400, error: "配对码格式不正确（应为 6 位数字）" }
     if (isSelfPeer(host, port, this.selfInfo())) return { ok: false, status: 400, error: "目标就是本机，无需接入" }
     const n = this.now()
     const lock = pairAttemptCheck(this.proxyAttempts.get(host), n)
@@ -1001,7 +1003,7 @@ export class DeviceHub {
         host, port,
         path: "/api/devices/pair",
         method: "POST",
-        body: { code, name: this.hostname }, // 对方配对历史里记下「是谁接入的」
+        body: auto ? { auto: true, name: this.hostname } : { code, name: this.hostname }, // 对方配对历史里记下「是谁接入的」
         timeoutMs: PROXY_PAIR_TIMEOUT_MS,
       })
     } catch (e) {

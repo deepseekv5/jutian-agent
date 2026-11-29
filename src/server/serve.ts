@@ -3592,6 +3592,10 @@ function __liveFanSessionsChanged(sid) {
   __liveFanRaw(sid, { type: "sessions-changed", sid: String(sid || "") });
 }
 
+// v18.9.1 终端远程：会话内核在 src/server/terminalHub.cjs（旁加载，同 DEVICES_HUB 模式）
+var TERMINAL_HUB = (() => { try { return require("./src/server/terminalHub.cjs"); } catch (e) { console.error("terminalHub.cjs load failed:", e.message); return null; } })();
+
+
 const httpServer = http.createServer(async (req, res) => {
   if (req.method === "OPTIONS") {
     const c = corsHeaders(req);
@@ -5635,9 +5639,9 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
     //   · pair-code / history / tunnel start|stop —— 要令牌：App 窗口
     //     （webRequest 注入的 X-App-Token 或 Cookie）或已配对设备（X-Remote-Token / ?t=）
     //   · 非本机请求若不属于公开路径，早在上方远程门卫处就已要求令牌
-    if (DEVICES_HUB && url.pathname.indexOf("/api/devices/") === 0) {
+    if (DEVICES_HUB && (url.pathname.indexOf("/api/devices/") === 0 || url.pathname.indexOf("/api/terminal/") === 0)) {
       const DH = DEVICES_HUB.getDevicesHub();
-      if (!DH) return json(res, { error: "设备中心尚未就绪" }, 503);
+      if (!DH && url.pathname.indexOf("/api/devices/") === 0) return json(res, { error: "设备中心尚未就绪" }, 503);
       const __devIp = String(req.socket.remoteAddress || "").replace(/^::ffff:/, "");
       const __devUa = String(req.headers["user-agent"] || "").slice(0, 200);
       // 设备管理端点鉴权：App 窗口令牌（X-App-Token / HttpOnly Cookie）或已配对
@@ -5661,8 +5665,18 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
         // 免 token 端点：门卫只过了 Origin/限速这一层，码本身的状态机在 hub 里
         let d: Record<string, unknown> = {};
         try { d = await body(req); } catch { return json(res, { success: false, error: "请求体不合法" }, 400); }
+        // v18.9.1 自动组网：双端都开「自动组网」时免码互信。约束：仅限同一局域网
+        // 的私有网段来源（远程门卫已限 LAN/隧道）+ 双方开关均开。默认关闭，面板可开。
+        if (d.auto === true) {
+          const cfgFile = path.join(DATA_DIR, "devices_settings.json");
+          let cfg: Record<string, unknown> = {};
+          try { cfg = JSON.parse(fs.readFileSync(cfgFile, "utf-8")); } catch {}
+          if (cfg.autopair !== true) return json(res, { success: false, error: "对方未开启自动组网" }, 403);
+          const name = String(d.name || "").slice(0, 60) || "unknown-device";
+          return jsonRaw(res, { success: true, token: deviceRemoteToken(), name: os.hostname() });
+        }
         const r = DH.pair(String(d.code || ""), { ip: __devIp, ua: __devUa, deviceName: String(d.name || "") });
-        if (!r.ok) return json(res, { success: false, error: r.error, ...(r.retryAfterMs != null ? { retryAfterMs: r.retryAfterMs } : {}) }, r.status);
+        if (!r.ok) return json(res, { success: false, token: undefined, error: r.error, ...(r.retryAfterMs != null ? { retryAfterMs: r.retryAfterMs } : {}) }, r.status);
         // 注意必须走 jsonRaw：json() 的 maskSecrets 会把 token 键打码
         // （打码后的 token 手机端无法使用），备份导出口同款处理。
         // 本响应只在码校验成功（一次性消费）后出现。
@@ -5713,6 +5727,191 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
           s.once("error", () => done(false));
         });
         return json(res, { open, port: __vncPort });
+      }
+
+      // POST /api/devices/vnc/setup（v18.9.1）：VNC 全自动配置——用户输入本机管理密码，
+      // macOS 用 sudo kickstart 一次性开启屏幕共享+设置 VNC legacy 密码并重启代理。
+      // 密码经 stdin 直传 sudo -S，不落盘、不回传、不进日志。
+      if (url.pathname === "/api/devices/vnc/setup" && req.method === "POST") {
+        if (!__devAuthed()) return json(res, { error: "未授权：需要 App 令牌或已配对设备令牌" }, 401);
+        if (process.platform !== "darwin") {
+          const hint = process.platform === "win32"
+            ? "Windows 请安装 TigerVNC Server（winget install TigerVNC.TigerVNC），以 VNC Service 模式运行并设置密码，面板探测会自动变绿。"
+            : "Linux 请安装并启动 x0vncserver 或 tigervnc（对已有 X 会话共享），端口 5900。";
+          return json(res, { success: false, error: "当前平台暂不支持全自动配置", hint, platform: process.platform });
+        }
+        let d: Record<string, unknown> = {};
+        try { d = await body(req); } catch {}
+        const adminPw = String(d.adminPassword || "");
+        const vncPw = String(d.vncPassword || d.adminPassword || "");
+        if (!adminPw) return json(res, { success: false, error: "缺少管理密码" }, 400);
+        const KICKSTART = "/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart";
+        const sudoRun = (args: string[], pw: string) => new Promise<{ code: number; err: string }>((resolve) => {
+          const p = cp.spawn("sudo", ["-S", "-p", "", KICKSTART, ...args], { stdio: ["pipe", "pipe", "pipe"] });
+          let err = "";
+          p.stderr.on("data", (c) => { err += String(c); });
+          p.on("close", (code) => resolve({ code: code || 0, err }));
+          try { p.stdin.write(pw + "\n"); p.stdin.end(); } catch {}
+          setTimeout(() => { try { p.kill("SIGKILL") } catch {} }, 30000);
+        });
+        const step1 = await sudoRun(["-activate", "-configure", "-access", "-on", "-restart", "-agent", "-privs", "-all"], adminPw);
+        if (step1.code !== 0) return json(res, { success: false, error: "开启屏幕共享失败：管理密码错误或权限被组策略限制", detail: step1.err.slice(0, 200) });
+        const step2 = await sudoRun(["-configure", "-clientopts", "-setvnclegacy", "-vnclegacy", "yes", "-setvncpw", "-vncpw", vncPw], adminPw);
+        if (step2.code !== 0) return json(res, { success: false, error: "设置 VNC 密码失败", detail: step2.err.slice(0, 200) });
+        // 探测端口就绪（kickstart -restart 后代理需要几秒）
+        const NET_S = require("net");
+        let __open = false;
+        for (let i = 0; i < 10 && !__open; i++) {
+          await new Promise((r) => setTimeout(r, 800));
+          __open = await new Promise<boolean>((resolve) => {
+            const s = NET_S.connect({ host: "127.0.0.1", port: 5900 });
+            const done = (v: boolean) => { try { s.destroy() } catch {}; resolve(v); };
+            s.setTimeout(800, () => done(false));
+            s.once("connect", () => done(true));
+            s.once("error", () => done(false));
+          });
+        }
+        return json(res, { success: __open, open: __open, error: __open ? undefined : "已执行配置但 5900 未在 8 秒内就绪（可稍后在面板重探）" });
+      }
+
+      // ─── 文件互传（v18.9.1）：设备 ⇄ 主机，收件箱落在 DATA_DIR/shared/ ───
+      // POST {name,b64}（≤120MB）上传；GET 列表；GET /:id/download 流式下载（手机浏览器
+      // <a> 直下，?t= token 支持）；DELETE 删除。文件名清洗防路径穿越。
+      if (url.pathname === "/api/devices/files" && req.method === "GET") {
+        if (!__devAuthed()) return json(res, { error: "未授权" }, 401);
+        const dir = path.join(DATA_DIR, "shared");
+        const items: { id: string; name: string; size: number; ts: number }[] = [];
+        try {
+          for (const f of fs.readdirSync(dir)) {
+            if (f.startsWith(".")) continue;
+            const st = fs.statSync(path.join(dir, f));
+            if (!st.isFile()) continue;
+            const name = f.replace(/^[a-z0-9]+-/, "");
+            items.push({ id: f, name, size: st.size, ts: st.mtimeMs });
+          }
+        } catch {}
+        items.sort((a, b) => b.ts - a.ts);
+        return json(res, { items: items.slice(0, 200) });
+      }
+      if (url.pathname === "/api/devices/files" && req.method === "POST") {
+        if (!__devAuthed()) return json(res, { error: "未授权" }, 401);
+        let d: Record<string, unknown> = {};
+        try { d = await body(req); } catch {}
+        const rawName = String(d.name || "file").replace(/[/\\\0]/g, "_").slice(0, 120);
+        const b64 = String(d.b64 || "");
+        const size = Math.floor(b64.length * 0.75);
+        if (!rawName || !b64) return json(res, { error: "缺少 name/b64" }, 400);
+        if (size > 120 * 1024 * 1024) return json(res, { error: "单文件上限 120MB" }, 413);
+        const dir = path.join(DATA_DIR, "shared");
+        try { fs.mkdirSync(dir, { recursive: true }) } catch {}
+        const id = Date.now().toString(36) + "-" + rawName.replace(/\s+/g, "_");
+        try { fs.writeFileSync(path.join(dir, id), Buffer.from(b64, "base64")); } catch (e) { return json(res, { error: String((e as Error).message || e) }, 500); }
+        return json(res, { success: true, id, name: rawName, size });
+      }
+      if (/^\/api\/devices\/files\/[^/]+\/download$/.test(url.pathname) && req.method === "GET") {
+        const fid = decodeURIComponent(url.pathname.split("/")[4] || "");
+        const safe = fid.replace(/[/\\\0]/g, "_");
+        if (!__devAuthed()) return json(res, { error: "未授权" }, 401);
+        const fp = path.join(DATA_DIR, "shared", safe);
+        if (!safe || safe.startsWith(".") || !fs.existsSync(fp) || !fs.statSync(fp).isFile()) return json(res, { error: "文件不存在" }, 404);
+        const name = safe.replace(/^[a-z0-9]+-/, "");
+        res.writeHead(200, {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": fs.statSync(fp).size,
+          "Content-Disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(name),
+        });
+        fs.createReadStream(fp).pipe(res);
+        return;
+      }
+      if (/^\/api\/devices\/files\/[^/]+$/.test(url.pathname) && req.method === "DELETE") {
+        if (!__devAuthed()) return json(res, { error: "未授权" }, 401);
+        const fid = decodeURIComponent(url.pathname.split("/")[4] || "");
+        const safe = fid.replace(/[/\\\0]/g, "_");
+        try { fs.rmSync(path.join(DATA_DIR, "shared", safe), { force: true }); } catch {}
+        return json(res, { ok: true });
+      }
+
+      // 自动组网开关（v18.9.1）：开启后同网段巨天实例可免输码互信（双方都开启才生效）
+      if (url.pathname === "/api/devices/autopair" && (req.method === "GET" || req.method === "POST")) {
+        if (!__devAuthed()) return json(res, { error: "未授权" }, 401);
+        const cfgFile = path.join(DATA_DIR, "devices_settings.json");
+        const cfg = (() => { try { return JSON.parse(fs.readFileSync(cfgFile, "utf-8")); } catch { return {} as Record<string, unknown>; } })();
+        if (req.method === "POST") {
+          let d: Record<string, unknown> = {};
+          try { d = await body(req); } catch {}
+          if (typeof d.enabled === "boolean") {
+            cfg.autopair = d.enabled;
+            try { fs.writeFileSync(cfgFile, JSON.stringify(cfg)); } catch {}
+          }
+        }
+        return json(res, { enabled: cfg.autopair === true });
+      }
+
+      // ─── 终端远程（v18.9.1）：会话式真终端——script 造 PTY（零原生依赖）+ SSE 流 ───
+      // 上限 4 会话、30 分钟空闲自动回收；xterm 前端经 /write 写 stdin、/stream 读增量。
+      // 终端=已配对设备的最高权限功能（等同 VNC），门卫同 __devAuthed 口径。
+      // ─── 终端远程（v18.9.1）：会话内核在 terminalHub.cjs（旁加载，同 DEVICES_HUB）───
+      // 终端=已配对设备的最高权限功能（等同 VNC），门卫同 __devAuthed 口径。
+      if (url.pathname === "/api/terminal/session" && req.method === "POST") {
+        if (!__devAuthed()) return json(res, { error: "未授权：需要 App 令牌或已配对设备令牌" }, 401);
+        if (!TERMINAL_HUB) return json(res, { error: "终端模块不可用" }, 500);
+        let d: Record<string, unknown> = {};
+        try { d = await body(req); } catch {}
+        const cwd = safeCwd(String(d.cwd || ""));
+        if (TERMINAL_HUB.terminalSessions().length >= 4) return json(res, { error: "终端会话已达上限（4）" }, 409);
+        const sess = TERMINAL_HUB.spawnTerminalSession(cwd, DATA_DIR, IS_WIN ? "powershell.exe" : "");
+        // Windows 走 powershell 直连（wrapper 是 POSIX shell 脚本），其余平台 wrapper→bash
+        if (IS_WIN) {
+          const pw = cp.spawn("powershell.exe", ["-NoExit", "-NoProfile"], { cwd, env: { ...shellEnv(), TERM: "dumb" }, stdio: ["pipe", "pipe", "pipe"] });
+          sess.proc = pw;
+          pw.stdout?.on("data", (c) => TERMINAL_HUB.terminalPush(sess, c));
+          pw.stderr?.on("data", (c) => TERMINAL_HUB.terminalPush(sess, c));
+          pw.on("close", () => { sess.closed = true });
+        }
+        return json(res, { success: true, id: sess.id, cwd });
+      }
+      if (url.pathname === "/api/terminal/list" && req.method === "GET") {
+        if (!__devAuthed()) return json(res, { error: "未授权" }, 401);
+        if (!TERMINAL_HUB) return json(res, { items: [] });
+        return json(res, { items: TERMINAL_HUB.terminalSessions().map((s: { id: string; cwd: string; lastAt: number; closed: boolean }) => ({ id: s.id, cwd: s.cwd, created: s.lastAt, closed: s.closed })) });
+      }
+      if (/^\/api\/terminal\/[^/]+\/stream$/.test(url.pathname) && req.method === "GET") {
+        if (!__devAuthed()) return json(res, { error: "未授权" }, 401);
+        if (!TERMINAL_HUB) return json(res, { error: "终端模块不可用" }, 500);
+        const tid = decodeURIComponent(url.pathname.split("/")[3] || "");
+        const sess = TERMINAL_HUB.getTerminalSession(tid);
+        if (!sess) return json(res, { error: "会话不存在" }, 404);
+        const offset = Math.max(0, parseInt(url.searchParams.get("offset") || "0", 10) || 0);
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          "Connection": "keep-alive",
+          "X-Accel-Buffering": "no",
+        });
+        if (offset < sess.buf.length) { try { res.write("data: " + JSON.stringify({ type: "data", offset: sess.buf.length, chunk: sess.buf.slice(offset) }) + "\n\n") } catch {} }
+        if (sess.closed) { try { res.write("data: " + JSON.stringify({ type: "exit" }) + "\n\n") } catch {} }
+        sess.streams.add(res);
+        const __hbT = setInterval(() => { try { res.write(": ping\n\n") } catch {} }, 15000);
+        req.on("close", () => { clearInterval(__hbT); sess.streams.delete(res); });
+        return;
+      }
+      if (/^\/api\/terminal\/[^/]+\/write$/.test(url.pathname) && req.method === "POST") {
+        if (!__devAuthed()) return json(res, { error: "未授权" }, 401);
+        if (!TERMINAL_HUB) return json(res, { error: "终端模块不可用" }, 500);
+        const tid = decodeURIComponent(url.pathname.split("/")[3] || "");
+        const sess = TERMINAL_HUB.getTerminalSession(tid);
+        if (!sess) return json(res, { error: "会话不存在" }, 404);
+        let d: Record<string, unknown> = {};
+        try { d = await body(req); } catch {}
+        if (!TERMINAL_HUB.writeTerminalSession(sess, String(d.data || ""))) return json(res, { error: "会话已结束" }, 409);
+        return json(res, { success: true });
+      }
+      if (/^\/api\/terminal\/[^/]+$/.test(url.pathname) && req.method === "DELETE") {
+        if (!__devAuthed()) return json(res, { error: "未授权" }, 401);
+        if (!TERMINAL_HUB) return json(res, { error: "终端模块不可用" }, 500);
+        const tid = decodeURIComponent(url.pathname.split("/")[3] || "");
+        if (!TERMINAL_HUB.killTerminalSession(tid)) return json(res, { error: "会话不存在" }, 404);
+        return json(res, { ok: true });
       }
 
       // ═══ 电脑之间的对等互联（v18.9）：互发现 + 互联清单 + 输码接入 ═══

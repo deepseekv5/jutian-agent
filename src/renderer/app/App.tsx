@@ -73,6 +73,8 @@ import StarGate, { shouldShowStarGate } from './StarGate';
 const OnboardingTour = lazy(() => import('./OnboardingTour'));
 // 远程桌面（v18.9.0）：noVNC 全屏页走 lazy——RFB 体积不小且仅 #/remote-desk 需要
 const RemoteDesk = lazy(() => import('./RemoteDesk'));
+// 远程终端（v18.9.1）：xterm 全屏页（lazy，仅 #/terminal 需要）
+const TerminalPage = lazy(() => import('./TerminalPage'));
 // v18.7.0：辅助函数从 ./tourGate 引入——此前从 './OnboardingTour' 具名静态导入
 // 会把引导组件整个并进首屏 chunk，上面的 lazy 形同虚设
 import { shouldShowTour } from './tourGate';
@@ -1143,17 +1145,20 @@ export default function App() {
   // 多设备互联：手机扫码（#/pair?host=..&port=..&code=.. 或无 token 带 pair 参数）
   // 时用配对页替换整个主界面；配对成功写入 token 后 hashchange 触发切回 MainApp。
   const pairMode = usePairMode()
-  // 远程桌面（v18.9.0）：#/remote-desk 全屏 noVNC 页（不走 tab 系统）
-  const [remoteDesk, setRemoteDesk] = useState(() => location.hash.startsWith('#/remote-desk'))
+  // 远程桌面（v18.9.0）/#/remote-desk 与 远程终端（v18.9.1）/#/terminal：全屏页不走 tab 系统
+  const [fullPage, setFullPage] = useState<'none' | 'remote-desk' | 'terminal'>(() =>
+    location.hash.startsWith('#/remote-desk') ? 'remote-desk' : location.hash.startsWith('#/terminal') ? 'terminal' : 'none')
   useEffect(() => {
-    const h = () => setRemoteDesk(location.hash.startsWith('#/remote-desk'))
+    const h = () => setFullPage(location.hash.startsWith('#/remote-desk') ? 'remote-desk' : location.hash.startsWith('#/terminal') ? 'terminal' : 'none')
     window.addEventListener('hashchange', h)
     return () => window.removeEventListener('hashchange', h)
   }, [])
   return (
     <ErrorBoundary>
       <ThemeProvider>
-        {remoteDesk ? <Suspense fallback={null}><RemoteDesk /></Suspense> : pairMode ? <PairGate /> : <MainApp />}
+        {fullPage === 'remote-desk' ? <Suspense fallback={null}><RemoteDesk /></Suspense>
+          : fullPage === 'terminal' ? <Suspense fallback={null}><TerminalPage /></Suspense>
+          : pairMode ? <PairGate /> : <MainApp />}
         <ErrorToastHost />
       </ThemeProvider>
     </ErrorBoundary>

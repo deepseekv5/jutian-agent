@@ -801,8 +801,9 @@ class DeviceHub {
     const port = Math.floor(Number(input.port));
     const code = String(input.code == null ? "" : input.code).trim();
     const name = String(input.name == null ? "" : input.name).trim().slice(0, 64);
+    const auto = input.auto === true;
     if (!host || !Number.isFinite(port) || port < 1 || port > 65535) return { ok: false, status: 400, error: "\u7F3A\u5C11 host \u6216\u7AEF\u53E3\u4E0D\u5408\u6CD5" };
-    if (!/^\d{6}$/.test(code)) return { ok: false, status: 400, error: "\u914D\u5BF9\u7801\u683C\u5F0F\u4E0D\u6B63\u786E\uFF08\u5E94\u4E3A 6 \u4F4D\u6570\u5B57\uFF09" };
+    if (!auto && !/^\d{6}$/.test(code)) return { ok: false, status: 400, error: "\u914D\u5BF9\u7801\u683C\u5F0F\u4E0D\u6B63\u786E\uFF08\u5E94\u4E3A 6 \u4F4D\u6570\u5B57\uFF09" };
     if (isSelfPeer(host, port, this.selfInfo())) return { ok: false, status: 400, error: "\u76EE\u6807\u5C31\u662F\u672C\u673A\uFF0C\u65E0\u9700\u63A5\u5165" };
     const n = this.now();
     const lock = pairAttemptCheck(this.proxyAttempts.get(host), n);
@@ -816,7 +817,7 @@ class DeviceHub {
         port,
         path: "/api/devices/pair",
         method: "POST",
-        body: { code, name: this.hostname },
+        body: auto ? { auto: true, name: this.hostname } : { code, name: this.hostname },
         // 对方配对历史里记下「是谁接入的」
         timeoutMs: PROXY_PAIR_TIMEOUT_MS
       });
