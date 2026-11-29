@@ -14,14 +14,43 @@
 import { apiFetch, apiJson, fetchCompat as rawFetchCompat, ApiError, type ApiRequestOptions } from '../shared/apiClient'
 import { describeError } from '../shared/errors'
 
-/** 统一请求头：同源门卫 + JSON */
+/* ─── 手机配对 token（多设备互联 v19.x）─────────────────────
+ * 桌面端：Electron 主进程经 webRequest 给每个请求注入 X-App-Token（serve.ts APP_UI_TOKEN 门卫），
+ * 前端无需任何配合。手机浏览器：webRequest 不可用 → 配对页（app/PairGate.tsx）调
+ * POST /api/devices/pair 成功后把返回的 token 写进 localStorage（键名与 serve.ts 的
+ * UI_COOKIE 同名：jt_ui）；本层检测到它就在请求上自动补 X-App-Token 头，
+ * 与 webRequest 注入兼容共存（Electron 内 UA 短路返回空，行为与旧版完全一致）。
+ */
+export const UI_TOKEN_STORAGE_KEY = 'jt_ui'
+
+function storedUiToken(): string {
+  try {
+    if (/Electron\/\d+/.test(navigator.userAgent)) return '' // 桌面由 webRequest 注入，前端不掺和
+    return localStorage.getItem(UI_TOKEN_STORAGE_KEY) || ''
+  } catch { return '' }
+}
+
+/** 把 localStorage 里的配对 token 补成鉴权头（调用方显式给的头优先）。
+ *  双头并带：X-App-Token 对齐桌面 webRequest 注入（devicesHub 新门卫）；
+ *  X-Remote-Token 对齐 serve.ts v5.5 非本机门卫（配对返回的正是 remote.json 令牌）。
+ *  两个键名取自 serve.ts：UI_COOKIE（jt_ui）与 webRequest 注入头（X-App-Token）。 */
+function withStoredToken(headers: Record<string, string>): Record<string, string> {
+  const tok = storedUiToken()
+  if (tok) {
+    if (!headers['X-App-Token'] && !headers['x-app-token']) headers['X-App-Token'] = tok
+    if (!headers['X-Remote-Token'] && !headers['x-remote-token']) headers['X-Remote-Token'] = tok
+  }
+  return headers
+}
+
+/** 统一请求头：同源门卫 + JSON + 手机配对 token */
 function baseHeaders(extra?: Record<string, string>): Record<string, string> {
   const h: Record<string, string> = { ...(extra || {}) }
   // 服务端只接受同源/可信来源；Electron 内是同源，这里补上以防某些环境丢头
   if (typeof location !== 'undefined' && location.origin && !h['Origin']) {
     h['Origin'] = location.origin
   }
-  return h
+  return withStoredToken(h)
 }
 
 /** 发请求（自动带 Origin + 默认 30s 超时 + 幂等重试） */
@@ -105,7 +134,22 @@ export { ApiError }
 export type { ApiRequestOptions }
 
 /**
- * fetch 兼容层：返回 Response、不因状态码抛错，只补超时与同源 Origin 头。
+ * fetch 兼容层：返回 Response、不因状态码抛错，只补超时、同源 Origin 头
+ * 与手机配对 token（localStorage 有 jt_ui 时自动带 X-App-Token，见上方说明）。
  * 见 shared/apiClient 里 fetchCompat 的说明（为什么不是直接换 apiFetch）。
  */
-export const fetchCompat = rawFetchCompat
+export const fetchCompat: typeof rawFetchCompat = (input, init = {}, opts = {}) => {
+  // 先把调用方的 headers 摊平成对象（rawFetchCompat 内部会再摊一次，这里只为检查是否显式带了 token 头）
+  const given: Record<string, string> = {}
+  const h = init.headers
+  if (h) {
+    if (typeof (h as Headers).forEach === 'function' && !Array.isArray(h)) {
+      ;(h as Headers).forEach((v, k) => { given[k] = v })
+    } else if (Array.isArray(h)) {
+      for (const [k, v] of h) given[k] = v
+    } else {
+      Object.assign(given, h as Record<string, string>)
+    }
+  }
+  return rawFetchCompat(input, { ...init, headers: withStoredToken(given) }, opts)
+}

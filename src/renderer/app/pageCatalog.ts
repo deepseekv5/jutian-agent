@@ -45,6 +45,7 @@ export const CARDS: Card[] = [
   { type: 'snippets', desc: '代码片段库，触发器一键展开', descEn: 'Code snippets with triggers', chips: ['触发词'], chipsEn: ['Trigger'] },
   { type: 'todos', desc: 'AI 维护的任务清单', descEn: 'Todo list the agent maintains', chips: ['实时同步'], chipsEn: ['Live sync'] },
   { type: 'missions', desc: '跨会话长任务：目标拆里程碑，每轮会话自动评估续跑', descEn: 'Cross-session missions: milestones with auto-resume per round', chips: ['跨会话', '里程碑'], chipsEn: ['Cross-session', 'Milestones'] },
+  { type: 'devices', desc: '多设备互联：手机扫码配对，局域网 / 云隧道接入完整 WebUI', descEn: 'Device hub: scan to pair, full WebUI over LAN or cloud tunnel', chips: ['扫码配对', '云隧道'], chipsEn: ['QR pairing', 'Tunnel'] },
   { type: 'compare', desc: '同一问题让多个模型并行回答，并排对比', descEn: 'Ask several models at once, compare side by side', chips: ['多模型'], chipsEn: ['Multi-model'] },
   { type: 'extensions', desc: 'AI 生成的界面面板，批准后可启用/禁用', descEn: 'AI-created panels, approve to enable', chips: ['用户层', '更新不覆盖'], chipsEn: ['User layer', 'Survives updates'] },
   { type: 'harness', desc: '嵌入 the agent harness 的 WebUI（独立服务，需本机启动）', descEn: 'Embed the agent harness WebUI (standalone local service)', chips: ['外部内核', '实验性'], chipsEn: ['External', 'Experimental'] },
@@ -53,7 +54,7 @@ export const CARDS: Card[] = [
 export const GROUPS: { label: string; labelEn: string; items: PageType[] }[] = [
   { label: '对话与角色', labelEn: 'Chat & Personas', items: ['chat', 'gongwen', 'persona', 'call'] },
   { label: '研究与产出', labelEn: 'Research & Output', items: ['research', 'ppt', 'outputs'] },
-  { label: '核心工作区', labelEn: 'Workspace', items: ['code', 'terminal', 'files'] },
+  { label: '核心工作区', labelEn: 'Workspace', items: ['code', 'terminal', 'files', 'devices'] },
   { label: '扩展能力', labelEn: 'Extended', items: ['kb', 'skills', 'memory', 'tasks', 'diary', 'employees', 'freemodels'] },
   { label: '自动化与流水线', labelEn: 'Automation', items: ['workflow', 'missions'] },
   { label: '数据与诊断', labelEn: 'Data & Diagnostics', items: ['export', 'backup', 'usage', 'diagnostics', 'todos', 'compare'] },

@@ -863,6 +863,7 @@ function prepareRoundMessages(ctx, messages, deps) {
   }
   return sendMessages.map((m) => {
     const { toolNameHint: _hint, ...rest } = m;
+    void _hint;
     return rest;
   });
 }
@@ -1101,6 +1102,7 @@ async function executePlans(ctx, deps, messages, plans, perf) {
     const base = pl.obj.result && String(pl.obj.result).trim() ? String(pl.obj.result) : pl.obj.status === "error" ? "\u5DE5\u5177 " + pl.tc.name + " \u6267\u884C\u5931\u8D25\uFF08\u672A\u8FD4\u56DE\u5177\u4F53\u9519\u8BEF\u4FE1\u606F\uFF09\u3002" : "\u5DE5\u5177 " + pl.tc.name + " \u5DF2\u6267\u884C\uFF0C\u4F46\u8FD4\u56DE\u7A7A\u7ED3\u679C\u3002";
     if (CLEARABLE_TOOLS.has(pl.tc.name)) ctx.clearableIds.add(pl.tc.id);
     const useN = bumpToolUse(ctx.toolUseCounts, pl.tc.name);
+    void useN;
     const failN = bumpToolFail(ctx.failCounter, pl.obj.status === "error");
     return base + toolUseHint(ctx.toolUseCounts, pl.tc.name) + toolFailHint(failN, pl.tc.name);
   };

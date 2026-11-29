@@ -57,6 +57,7 @@ const ExportPanel = lazy(() => import('../panels/ExportPanel'));
 const BackupPanel = lazy(() => import('../panels/BackupPanel'));
 const TodosPanel = lazy(() => import('../panels/TodosPanel'));
 const MissionsPanel = lazy(() => import('../panels/MissionsPanel'));
+const DevicesPanel = lazy(() => import('../panels/DevicesPanel'));
 const ComparePanel = lazy(() => import('../panels/ComparePanel'));
 const EmployeesPanel = lazy(() => import('../agents/EmployeesPanel'));
 const EmployeeChatTab = lazy(() => import('../agents/EmployeeChatTab'));
@@ -78,6 +79,9 @@ import { isMac as platformIsMac } from '../utils/platform';
 import AnnouncementBanner from './AnnouncementBanner';
 import FestivalEgg from './FestivalEgg';
 import { fetchCompat } from '../api'
+// 多设备互联（v19.x）：手机扫码落地的配对页。静态引入——手机无 token 时必须
+// 第一时间渲染它，不能等懒加载 chunk；内部极小，不影响首屏体积。
+import PairGate, { usePairMode } from './PairGate';
 
 /** 标签页加载态：内容区骨架，避免切换时的空白闪烁 */
 function TabFallback() {
@@ -917,6 +921,8 @@ function MainApp() {
         return <TodosPanel onClose={() => closeTab(tab.id)} />;
       case 'missions':
         return <MissionsPanel onClose={() => closeTab(tab.id)} />;
+      case 'devices':
+        return <DevicesPanel onClose={() => closeTab(tab.id)} />;
       case 'compare':
         return <ComparePanel settings={settings} onClose={() => closeTab(tab.id)} />;
       case 'about':
@@ -1132,10 +1138,13 @@ export default function App() {
   // 漏网的异步异常（未处理的 Promise 拒绝、运行时错误）接到全局提示，
   // 不再只静静地出现在控制台里
   useGlobalErrorListener()
+  // 多设备互联：手机扫码（#/pair?host=..&port=..&code=.. 或无 token 带 pair 参数）
+  // 时用配对页替换整个主界面；配对成功写入 token 后 hashchange 触发切回 MainApp。
+  const pairMode = usePairMode()
   return (
     <ErrorBoundary>
       <ThemeProvider>
-        <MainApp />
+        {pairMode ? <PairGate /> : <MainApp />}
         <ErrorToastHost />
       </ThemeProvider>
     </ErrorBoundary>
