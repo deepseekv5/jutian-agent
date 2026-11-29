@@ -3554,7 +3554,9 @@ try { loadLocalApiConfig(); syncLocalApi(); } catch (e) { console.error("本地 
 //     （Host 为 localhost）行为完全不变，仍回「请在应用内打开」拦截页。
 var DEVICES_PUBLIC_APIS = ["/api/devices/info", "/api/devices/pair", "/api/devices/tunnel/status"];
 var isTunnelHost = (h) => /^[a-z0-9-]+\.trycloudflare\.com(:\d+)?$/i.test(String(h || "").trim());
-var isPairingStaticPath = (p) => p === "/" || p === "/index.html" || String(p || "").indexOf("/assets/") === 0;
+// v18.9.2：根级带扩展名的文件（manifest.webmanifest / favicon.ico 等）也属静态入口——
+// 此前只白名单 /assets/ 与 index.html，手机端 manifest 404。
+var isPairingStaticPath = (p) => p === "/" || p === "/index.html" || String(p || "").indexOf("/assets/") === 0 || /^\/[^/]+\.\w+$/.test(String(p || ""));
 var isDevicesPublicApi = (p) => DEVICES_PUBLIC_APIS.indexOf(p) >= 0;
 // App 门卫用：设备 API + 隧道域名下的静态入口
 var isDevicesPublicPath = (u, req) => {
@@ -3768,7 +3770,8 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
     // 配对后允许访问：远程页、静态资源（/assets/、/index.html、/ 等，配对 URL 需要加载 UI 与资源）
     // 以及 /api/*（health 是公开探测端点，不需要 token）
     const __isStatic = /^\/(assets\/|index\.html|remote\.html$|\.\w+$)/.test(__path)
-      || __path === "/" || __path === "/index.html" || __path === "/remote.html";
+      || __path === "/" || __path === "/index.html" || __path === "/remote.html"
+      || /^\/[^/]+\.\w+$/.test(__path);
     const __allowedPath = __path === "/remote.html" || __isStatic
       || (__path.startsWith("/api/") && __path !== "/api/health");
     if (__supplied !== __token || !__allowedPath) {
@@ -8206,7 +8209,12 @@ try {
     if (u.pathname !== "/api/devices/vnc") { socket.destroy(); return; }
     const __supT = u.searchParams.get("t") || String(req.headers["x-remote-token"] || "");
     const __appT = String(req.headers["x-app-token"] || "");
-    const __ok = (__appT && APP_UI_TOKEN && __appT === APP_UI_TOKEN) || (__supT && __supT === deviceRemoteToken());
+    // v18.9.2：桌面 Electron 窗口自己打开远程桌面时，webRequest 注入不一定覆盖 ws
+    // upgrade 请求——回环 + Electron UA 放行（与 App 门卫保底通道同语义：浏览器
+    // 无法伪造 User-Agent）。
+    const __upElec = /Electron\/\d+/.test(String(req.headers["user-agent"] || ""))
+      && String(req.socket.remoteAddress || "").indexOf("127.0.0.1") >= 0;
+    const __ok = (__upElec) || (__appT && APP_UI_TOKEN && __appT === APP_UI_TOKEN) || (__supT && __supT === deviceRemoteToken());
     if (!__ok) { try { socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n"); } catch {} socket.destroy(); return; }
     wss.handleUpgrade(req, socket, head, (client) => {
       const tcp = NET_LIB.connect({ host: "127.0.0.1", port: VNC_PORT }, () => { /* VNC 就绪，开始桥接 */ });
