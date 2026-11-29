@@ -12,12 +12,12 @@ import { useEffect, useRef, useState, useCallback } from 'react'
 import RFB from '@novnc/novnc'
 import { storedUiToken } from '../api'
 
-type ConnState = 'connecting' | 'connected' | 'disconnected' | 'failed'
+type ConnState = 'precheck' | 'unpaired' | 'vnc-off' | 'connecting' | 'connected' | 'disconnected' | 'failed'
 
 export default function RemoteDesk() {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const rfbRef = useRef<any>(null)
-  const [state, setState] = useState<ConnState>('connecting')
+  const [state, setState] = useState<ConnState>('precheck')
   const [scale, setScale] = useState(true)
   const [notice, setNotice] = useState('')
 
@@ -27,13 +27,43 @@ export default function RemoteDesk() {
     return proto + location.host + '/api/devices/vnc' + (token ? `?t=${encodeURIComponent(token)}` : '')
   })()
 
+  const pairHref = (() => {
+    // 未配对时的引导：跳配对页并带回跳（host/port 缺省取当前来源）
+    const token = storedUiToken()
+    if (token) return ''
+    const next = encodeURIComponent('#/remote-desk')
+    return `${location.origin}${location.pathname}#/pair?host=${encodeURIComponent(location.hostname)}&port=${encodeURIComponent(location.port)}&next=${next}`
+  })()
+
+  /** 请求鉴权查询串：远程浏览器带配对 token；桌面 Electron 由 webRequest 注入（返回空） */
+  const qs = useCallback(() => {
+    const token = storedUiToken()
+    return token ? `?t=${encodeURIComponent(token)}` : ''
+  }, [])
+
   const connect = useCallback(() => {
     const container = hostRef.current
     if (!container) return
     setNotice('')
+    // v18.9.2 预检三态：先探测 vnc/status——401=未配对（引导配对）、open=false=
+    // 主机 VNC 未开（引导开启/一键配置）、open=true 才连 WS。避免盲连得到
+    // 无差别的 1006。
     setState('connecting')
+    void (async () => {
+      try {
+        const pr = await fetch(`/api/devices/vnc/status${qs()}`)
+        if (pr.status === 401) { setState('unpaired'); setNotice(''); return }
+        const d = await pr.json().catch(() => null)
+        if (!d?.open) { setState('vnc-off'); setNotice(''); return }
+      } catch { /* 预检网络失败也继续尝试直连（同源下基本不会发生） */ }
+      doConnect()
+    })()
+
+    function doConnect() {
     try {
-      const rfb = new RFB(container, wsUrl, {
+      const target = hostRef.current
+      if (!target) return
+      const rfb = new RFB(target, wsUrl, {
         shared: true,
         // 凭据走 URL token 已过 serve 门卫；VNC 认证（macOS 屏幕共享密码）由 RFB 弹窗处理
       })
@@ -59,7 +89,8 @@ export default function RemoteDesk() {
       setState('failed')
       setNotice('连接失败：' + String((e as Error)?.message || e))
     }
-  }, [wsUrl, scale])
+    }
+  }, [wsUrl, scale, qs])
 
   useEffect(() => {
     connect()
@@ -88,7 +119,7 @@ export default function RemoteDesk() {
         <button onClick={() => setScale(v => !v)} className="h-8 px-3 rounded-lg text-[12px]" style={{ border: '1px solid rgba(255,255,255,.16)' }}>
           {scale ? '实际像素' : '自适应缩放'}
         </button>
-        {btn('重连', () => { try { rfbRef.current?.disconnect() } catch {}; setTimeout(connect, 200) })}
+        {state !== 'unpaired' && btn('重连', () => { try { rfbRef.current?.disconnect() } catch {}; setTimeout(connect, 200) })}
         {btn('退出', () => { history.replaceState(null, '', location.pathname + location.search); window.dispatchEvent(new Event('hashchange')) })}
       </div>
       <div className="flex-1 relative min-h-0" style={{ background: '#000' }}>
@@ -96,19 +127,50 @@ export default function RemoteDesk() {
         {state !== 'connected' && (
           <div className="absolute inset-0 grid place-items-center px-6">
             <div className="max-w-[460px] text-center space-y-3">
-              <div className="text-[15px] font-medium">{state === 'connecting' ? '正在建立连接…' : notice || '未连接'}</div>
-              {state !== 'connecting' && (
-                <div className="text-[12px] leading-relaxed text-left rounded-xl p-3" style={{ background: 'rgba(255,255,255,.06)' }}>
-                  <div className="font-medium mb-1.5">排查清单：</div>
-                  <ol className="list-decimal ml-4 space-y-1.5">
-                    <li>主机开启屏幕共享：macOS「系统设置 → 通用 → 共享 → 屏幕共享」（VNC 端口 5900）</li>
-                    <li>Windows 主机：安装 TigerVNC Server 或同类 VNC 服务</li>
-                    <li>若弹出认证框，输入主机屏幕共享里设置的 VNC 密码</li>
-                    <li>通过隧道访问时确认主机端已启动云隧道（面板「云隧道」区块）</li>
-                  </ol>
-                </div>
+              {/* 未配对：引导先配对（v18.9.2）——比裸 401/1006 有明确出路 */}
+              {state === 'unpaired' && (
+                <>
+                  <div className="text-[15px] font-medium">这台设备还没有与主机配对</div>
+                  <div className="text-[12px] leading-relaxed" style={{ color: 'rgba(255,255,255,.6)' }}>
+                    配对一次即可长期使用（远程桌面/终端/文件/全部功能）。
+                  </div>
+                  {pairHref
+                    ? <a href={pairHref}>{btn('前往配对', () => { location.href = pairHref }, true)}</a>
+                    : <div className="text-[12px]" style={{ color: 'rgba(255,255,255,.6)' }}>请在桌面端「多设备互联」面板生成配对码，并访问 <code>#/pair?host={location.hostname}&port={location.port}</code></div>}
+                </>
               )}
-              {state !== 'connecting' && btn('重试连接', connect, true)}
+              {/* VNC 未开：明确引导（v18.9.2） */}
+              {state === 'vnc-off' && (
+                <>
+                  <div className="text-[15px] font-medium">主机 VNC 服务未开启（端口 5900）</div>
+                  <div className="text-[12px] leading-relaxed text-left rounded-xl p-3" style={{ background: 'rgba(255,255,255,.06)' }}>
+                    <div className="font-medium mb-1.5">开启方式：</div>
+                    <ol className="list-decimal ml-4 space-y-1.5">
+                      <li>macOS：在主机「多设备互联」面板点「一键配置 VNC」（输入管理密码自动完成）</li>
+                      <li>macOS 手动：系统设置 → 通用 → 共享 → 屏幕共享</li>
+                      <li>Windows 主机：安装 TigerVNC Server</li>
+                    </ol>
+                  </div>
+                </>
+              )}
+              {/* 其他非就绪态：原文案 */}
+              {state !== 'unpaired' && state !== 'vnc-off' && (
+                <>
+                  <div className="text-[15px] font-medium">{state === 'connecting' || state === 'precheck' ? '正在建立连接…' : notice || '未连接'}</div>
+                  {state !== 'connecting' && state !== 'precheck' && (
+                    <div className="text-[12px] leading-relaxed text-left rounded-xl p-3" style={{ background: 'rgba(255,255,255,.06)' }}>
+                      <div className="font-medium mb-1.5">排查清单：</div>
+                      <ol className="list-decimal ml-4 space-y-1.5">
+                        <li>主机开启屏幕共享：macOS「系统设置 → 通用 → 共享 → 屏幕共享」（VNC 端口 5900）</li>
+                        <li>Windows 主机：安装 TigerVNC Server 或同类 VNC 服务</li>
+                        <li>若弹出认证框，输入主机屏幕共享里设置的 VNC 密码</li>
+                        <li>通过隧道访问时确认主机端已启动云隧道（面板「云隧道」区块）</li>
+                      </ol>
+                    </div>
+                  )}
+                  {state !== 'connecting' && state !== 'precheck' && btn('重试连接', connect, true)}
+                </>
+              )}
             </div>
           </div>
         )}

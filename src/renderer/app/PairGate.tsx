@@ -20,13 +20,15 @@ import { useTheme } from '../hooks/useTheme'
 import { useLanguage } from '../hooks/useLanguage'
 import { fetchCompat, UI_TOKEN_STORAGE_KEY } from '../api'
 
-interface PairParams { host: string; port: string; code: string }
+interface PairParams { host: string; port: string; code: string; next: string }
 
 /** 从 search 与 hash 两段查询串里取 pair 参数（扫码 payload 的参数放在 hash 里） */
 function readPairParams(): PairParams {
-  const parse = (s: string): PairParams => {
+  const parse = (s: string): Record<string, string> => {
     const q = new URLSearchParams(s || '')
-    return { host: q.get('host') || '', port: q.get('port') || '', code: q.get('code') || '' }
+    const out: Record<string, string> = {}
+    for (const [k, v] of q.entries()) out[k] = v
+    return out
   }
   const hash = parse((location.hash || '').split('?')[1])
   const search = parse(location.search || '')
@@ -34,6 +36,8 @@ function readPairParams(): PairParams {
     host: search.host || hash.host || '',
     port: search.port || hash.port || '',
     code: search.code || hash.code || '',
+    // v18.9.2：配对成功后的跳回目标（如 %23%2Fremote-desk）；只接受站内 hash 路由
+    next: (search.next || hash.next || '').startsWith('#/') ? (search.next || hash.next) : '',
   }
 }
 
@@ -45,12 +49,17 @@ function hasStoredToken(): boolean {
  * 是否处于配对路由：
  *   · hash 为 #/pair…（扫码直达，无论是否已配对都展示，方便换绑/重配）
  *   · 或本地无 token 且 URL 带 pair 参数（扫码但 hash 被浏览器吞掉的兜底）
+ *   · v18.9.2：远程浏览器无 token 打开任意页面（remote-desk/根路径）也进配对——
+ *     否则整屏 401 空界面；桌面 Electron（webRequest 注入）不受影响。
  */
 export function isPairRoute(): boolean {
   if ((location.hash || '').startsWith('#/pair')) return true
   if (hasStoredToken()) return false
+  if (/Electron\/\d+/.test(typeof navigator !== 'undefined' ? navigator.userAgent : '')) return false
   const p = readPairParams()
-  return !!(p.host || p.port || p.code)
+  if (p.host || p.port || p.code || p.next) return true
+  // 无 token 的远程浏览器：进入配对（v18.9.2 全自动兜底）
+  return true
 }
 
 /** App.tsx 挂载点用的最小 hook：配对态 + hashchange 监听 */
@@ -96,15 +105,18 @@ export default function PairGate() {
     return `${proto}//${host}${port ? `:${port}` : ''}`
   }, [params.host, params.port])
 
-  /** 成功：写 token → 清 hash 跳首页（replaceState 不触发 hashchange，手动补发） */
+  /** 成功：写 token → 有 next 跳回目标页，否则清 hash 跳首页（replaceState 不触发 hashchange，手动补发） */
   const finishPair = useCallback((name: string) => {
     setOkName(name)
     if (okTimer.current) clearTimeout(okTimer.current)
     okTimer.current = setTimeout(() => {
-      try { history.replaceState(null, '', location.pathname + location.search) } catch { /* ignore */ }
+      try {
+        if (params.next) history.replaceState(null, '', location.pathname + location.search + params.next)
+        else history.replaceState(null, '', location.pathname + location.search)
+      } catch { /* ignore */ }
       window.dispatchEvent(new HashChangeEvent('hashchange'))
     }, 700)
-  }, [])
+  }, [params.next])
 
   const connect = useCallback(async () => {
     const codeTrim = code.trim()
