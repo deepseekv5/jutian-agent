@@ -3286,6 +3286,11 @@ var lastRelayUsed = "";
 // 本机 Key 与局域网 Key 互不通用；局域网范围未开时外部请求一律拒绝。
 var LOCAL_API_MOD = (() => { try { return require("./src/shared/localApi.cjs"); } catch (e) { console.error("localApi.cjs load failed:", e.message); return null; } })();
 var LOCAL_ACTIVITY = (() => { try { return require("./src/shared/localActivity.cjs"); } catch (e) { console.error("localActivity.cjs load failed:", e.message); return null; } })();
+// ─── 多设备互联（v18.8）：mDNS 广播 + 配对码 + cloudflared 隧道 ───
+// 同 FAILURE_RECOVERY/MISSION_TRACKER 的 .cjs 旁加载模式：
+// 构建链见 npm run build:server（src/server/devicesHub.ts → devicesHub.cjs），
+// 运行时 require 失败只降级（设备端点回 500），绝不影响主服务。
+var DEVICES_HUB = (() => { try { return require("./src/server/devicesHub.cjs"); } catch (e) { console.error("devicesHub.cjs load failed:", e.message); return null; } })();
 var localApiServer = null;
 var localApiConfig = { enabled: false, port: 18080, scope: "local", key: "", lanKey: "" };
 // ─── 本地 API 实时活动（v14.11.2）───
@@ -3534,6 +3539,46 @@ function syncLocalApi() {
 }
 try { loadLocalApiConfig(); syncLocalApi(); } catch (e) { console.error("本地 API 初始化失败:", e.message); }
 
+// ─── 多设备互联（v18.8）：配对链路的公开路径与远程令牌读取 ───
+// 手机配对要在拿到任何令牌**之前**完成（自举问题），因此三个设备 API 与静态
+// 入口必须免 token。豁免面是**最小化**的：
+//   · 设备 API 只回 IP/端口/隧道状态等非敏感信息；配对本身受 6 位码（10^6 空间）
+//     + 120s 过期 + 一次性 + 每 IP 5 次失败锁 60s 保护（状态机见 devicesHub.cjs，
+//     tests/devicesHub.test.ts 单测覆盖）。
+//   · 静态入口 = SPA 外壳（/、/index.html、/assets/*），是随安装包分发的公开
+//     代码，不含任何用户数据；所有 /api/* 仍走原有门卫。
+// 两层门卫的豁免口径不同：
+//   · 远程门卫（非本机）：静态入口一律放行——LAN 手机扫码（Host 为局域网 IP）
+//     与隧道手机（Host 为 *.trycloudflare.com）都要先加载配对页；
+//   · App 门卫（本机回环浏览器）：静态入口仅对隧道域名放行——本机浏览器
+//     （Host 为 localhost）行为完全不变，仍回「请在应用内打开」拦截页。
+var DEVICES_PUBLIC_APIS = ["/api/devices/info", "/api/devices/pair", "/api/devices/tunnel/status"];
+var isTunnelHost = (h) => /^[a-z0-9-]+\.trycloudflare\.com(:\d+)?$/i.test(String(h || "").trim());
+var isPairingStaticPath = (p) => p === "/" || p === "/index.html" || String(p || "").indexOf("/assets/") === 0;
+var isDevicesPublicApi = (p) => DEVICES_PUBLIC_APIS.indexOf(p) >= 0;
+// App 门卫用：设备 API + 隧道域名下的静态入口
+var isDevicesPublicPath = (u, req) => {
+  if (isDevicesPublicApi(u.pathname)) return true;
+  return isPairingStaticPath(u.pathname) && isTunnelHost(req && req.headers && req.headers.host);
+};
+// 远程门卫用：设备 API + 静态入口（任意 Host，含局域网 IP）
+var isDevicesPublicRemote = (u) => isDevicesPublicApi(u.pathname) || isPairingStaticPath(u.pathname);
+// 远程令牌读取：与下方远程门卫、/api/remote/info 读写的是**同一份** remote.json
+// （惰性创建逻辑与门卫保持一致）。配对成功后手机拿到的就是这个 token，
+// 后续请求走既有 X-Remote-Token / ?t= 通道，不另造第二套令牌。
+function deviceRemoteToken() {
+  try {
+    const o = JSON.parse(fs.readFileSync(path.join(DATA_DIR, "remote.json"), "utf-8"));
+    if (o && o.token) return String(o.token);
+  } catch {}
+  const t = crypto.randomBytes(16).toString("hex");
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(path.join(DATA_DIR, "remote.json"), JSON.stringify({ token: t, created_at: new Date().toISOString() }));
+  } catch {}
+  return t;
+}
+
 http.createServer(async (req, res) => {
   if (req.method === "OPTIONS") {
     const c = corsHeaders(req);
@@ -3570,7 +3615,10 @@ http.createServer(async (req, res) => {
   if (APP_UI_ONLY) {
     const __raUI = String(req.socket.remoteAddress || "");
     const __fromLoopbackUI = __raUI === "127.0.0.1" || __raUI === "::1" || __raUI === "::ffff:127.0.0.1";
-    if (__fromLoopbackUI && url.pathname !== "/api/health") {
+    // 多设备互联（v18.8）：配对链路公开路径免 App 令牌——手机经 cloudflared
+    // 隧道访问时请求来自本机回环（cloudflared 转发），要先于 token 拿到配对页与
+    // 配对信息。静态入口仅对隧道域名放行；本机浏览器（Host=localhost）行为不变。
+    if (__fromLoopbackUI && url.pathname !== "/api/health" && !isDevicesPublicPath(url, req)) {
       // 保底通道（v12.4）：Electron 自身的 UA 必须放行。
       // webRequest 注入头在个别机器/时序下可能未生效，一旦失效窗口就会被
       // 自己的门卫拦住 = 「应用无法启动」（用户在其他电脑上实测踩过）。
@@ -3658,23 +3706,29 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
   // DNS-rebinding：攻击者把 evil.com 解析到 127.0.0.1，浏览器带 Host: evil.com 打到这里。
   // 特征是「来源是本机回环，但 Host 却不是本机名」——正常本机访问不会这样。
   // LAN 远程访问（Host 为局域网 IP）由下面的配对码门卫负责，不在此处拦截。
+  // 例外（v18.8）：cloudflared quick tunnel 的请求同样来自本机回环（cloudflared
+  // 转发，保留原始 Host），Host 是 *.trycloudflare.com——这是用户自己的隧道，
+  // 该域名由 Cloudflare 托管、攻击者无法把它解析到 127.0.0.1，不可能是 rebinding。
   const __hostName = String(req.headers.host || "").replace(/:\d+$/, "");
   const __hostIsLocal = __hostName === "" || __hostName === "localhost"
     || __hostName === "127.0.0.1" || __hostName === "::1" || __hostName === "[::1]";
   const __ra = String(req.socket.remoteAddress || "");
   const __fromLoopback = __ra === "127.0.0.1" || __ra === "::1" || __ra === "::ffff:127.0.0.1";
-  if (__fromLoopback && !__hostIsLocal) {
+  if (__fromLoopback && !__hostIsLocal && !isTunnelHost(req.headers.host)) {
     res.writeHead(421, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ error: "Host 头不被信任（疑似 DNS rebinding）" }));
     return;
   }
 
   // ─── 手机远程门卫（v5.5）：非本机请求必须持配对码；只放行 /remote.html 与 /api/*（health 除外） ───
+  // 多设备互联（v18.8）：配对链路公开路径（设备信息/提交配对码/隧道状态）与静态入口
+  // 免远程令牌——手机未配对时手里没有任何 token，这正是配对码要解决的自举问题。
+  // 公开面：SPA 外壳 + 无敏感数据的设备 API；配对受 6 位码+120s+一次性+限速约束。
   const __isLocal = (() => {
     const ra = String(req.socket.remoteAddress || "");
     return ra === "127.0.0.1" || ra === "::1" || ra === "::ffff:127.0.0.1";
   })();
-  if (!__isLocal) {
+  if (!__isLocal && !isDevicesPublicRemote(url)) {
     const __token = (() => {
       try {
         const o = JSON.parse(fs.readFileSync(path.join(DATA_DIR, "remote.json"), "utf-8"));
@@ -5539,6 +5593,77 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
         try { return (loadJson("settings.json") || {}).model || "" } catch { return "" }
       })()
       return json(res, { model: __m, agent: "巨天agent" });
+    }
+
+    // ═══ 多设备互联（v18.8）：局域网发现 + 短码配对 + cloudflared 隧道 ═══
+    // 门卫分层（见文件头部 DEVICES_PUBLIC_APIS 注释）：
+    //   · info / pair / tunnel status —— 公开（免 token），只含非敏感数据
+    //   · pair-code / history / tunnel start|stop —— 要令牌：App 窗口
+    //     （webRequest 注入的 X-App-Token 或 Cookie）或已配对设备（X-Remote-Token / ?t=）
+    //   · 非本机请求若不属于公开路径，早在上方远程门卫处就已要求令牌
+    if (DEVICES_HUB && url.pathname.indexOf("/api/devices/") === 0) {
+      const DH = DEVICES_HUB.getDevicesHub();
+      if (!DH) return json(res, { error: "设备中心尚未就绪" }, 503);
+      const __devIp = String(req.socket.remoteAddress || "").replace(/^::ffff:/, "");
+      const __devUa = String(req.headers["user-agent"] || "").slice(0, 200);
+      // 设备管理端点鉴权：App 窗口令牌（X-App-Token / HttpOnly Cookie）或已配对
+      // 设备的远程令牌。独立调试模式（未注入 APP_UI_TOKEN）与本机程序放行，
+      // 与全服务其余端点的 loopback 口径一致。
+      const __devAuthed = () => {
+        if (APP_UI_ONLY) {
+          if (String(req.headers["x-app-token"] || "") === APP_UI_TOKEN) return true;
+          const __ck = String(req.headers.cookie || "");
+          if (__ck.split(/;\s*/).some((c) => c === `${UI_COOKIE}=${APP_UI_TOKEN}`)) return true;
+        }
+        const __sup = url.searchParams.get("t") || String(req.headers["x-remote-token"] || "");
+        if (__sup && __sup === deviceRemoteToken()) return true;
+        return !APP_UI_ONLY && __isLocal;
+      };
+
+      if (url.pathname === "/api/devices/info" && req.method === "GET") {
+        return json(res, DH.info());
+      }
+      if (url.pathname === "/api/devices/pair" && req.method === "POST") {
+        // 免 token 端点：门卫只过了 Origin/限速这一层，码本身的状态机在 hub 里
+        let d: Record<string, unknown> = {};
+        try { d = await body(req); } catch { return json(res, { success: false, error: "请求体不合法" }, 400); }
+        const r = DH.pair(String(d.code || ""), { ip: __devIp, ua: __devUa, deviceName: String(d.name || "") });
+        if (!r.ok) return json(res, { success: false, error: r.error, ...(r.retryAfterMs != null ? { retryAfterMs: r.retryAfterMs } : {}) }, r.status);
+        // 注意必须走 jsonRaw：json() 的 maskSecrets 会把 token 键打码
+        // （打码后的 token 手机端无法使用），备份导出口同款处理。
+        // 本响应只在码校验成功（一次性消费）后出现。
+        return jsonRaw(res, { success: true, token: r.token, name: r.name });
+      }
+      if (url.pathname === "/api/devices/pair-code" && req.method === "POST") {
+        if (!__devAuthed()) return json(res, { error: "未授权：需要 App 令牌或已配对设备令牌" }, 401);
+        const r = DH.createPairCode();
+        return json(res, { code: r.code, expiresAt: new Date(r.expiresAt).toISOString(), ttlMs: r.expiresAt - r.createdAt, qr: r.qr });
+      }
+      if (url.pathname === "/api/devices/history" && req.method === "GET") {
+        if (!__devAuthed()) return json(res, { error: "未授权：需要 App 令牌或已配对设备令牌" }, 401);
+        return json(res, { items: DH.pairHistory() });
+      }
+      if (url.pathname === "/api/devices/tunnel/status" && req.method === "GET") {
+        return json(res, DH.tunnelStatus());
+      }
+      if (url.pathname === "/api/devices/tunnel/start" && req.method === "POST") {
+        if (!__devAuthed()) return json(res, { error: "未授权：需要 App 令牌或已配对设备令牌" }, 401);
+        const r = await DH.tunnelStart();
+        return json(res, r, r.success ? 200 : 400);
+      }
+      if (url.pathname === "/api/devices/tunnel/stop" && req.method === "POST") {
+        if (!__devAuthed()) return json(res, { error: "未授权：需要 App 令牌或已配对设备令牌" }, 401);
+        return json(res, DH.tunnelStop());
+      }
+      if (url.pathname === "/api/devices/mdns/toggle" && req.method === "POST") {
+        // 面板开关：{enabled:boolean}，不传则取反
+        let d: Record<string, unknown> = {};
+        try { d = await body(req); } catch {}
+        const want = typeof d.enabled === "boolean" ? d.enabled : !DH.info().mdns.running;
+        let r: { error?: string } = {};
+        if (want) { r = DH.startMdns(); } else { DH.stopMdns(); }
+        return json(res, { running: !!DH.info().mdns.running, ...(r && (r as { error?: string }).error ? { error: (r as { error?: string }).error } : {}) });
+      }
     }
 
     // ─── 会话/消息/记忆 — 统一 SQLite（ly-next 单一数据源）───
@@ -7743,6 +7868,14 @@ setInterval(autoBackupTick, 3600 * 1000);
   \u{1F43E} \u8001\u6538 Agent v2 \u2014 http://localhost:${PORT}
   ${Object.keys(TOOLS).length} tools | \u5355\u8FDB\u7A0B | \u4F4E\u5185\u5B58
   `);
+  // ─── 多设备互联（v18.8）：监听成功后再广播 mDNS（端口已确定）───
+  // 失败只降级（局域网发现不可用），绝不影响主服务；退出清理见下方 stopDevicesHub。
+  if (DEVICES_HUB) {
+    try {
+      DEVICES_HUB.startDevicesHub({ port: PORT, version: PKG.version, hostname: os.hostname(), getRemoteToken: deviceRemoteToken });
+      console.log("→ 设备中心已启动（mDNS: _jutian-agent._tcp）");
+    } catch (e) { console.error("[devices] 启动失败:", (e && e.message) || e); }
+  }
 });
 
 // ─── 定时任务执行器（每 30s 检查一次，到点真实执行）───
@@ -8084,9 +8217,15 @@ function syncKeepAwake() {
 function killCaffeinate() {
   if (caffeinateProc) { try { caffeinateProc.kill(); } catch {} caffeinateProc = null; }
 }
+// 多设备互联（v18.8）退出清理：mDNS 退播 + 杀 cloudflared 子进程。
+// exit 事件回调必须同步；stopDevicesHub 内部全 try/catch，绝不抛。
+function killDevicesHub() { try { if (DEVICES_HUB) DEVICES_HUB.stopDevicesHub(); } catch {} }
 process.on("exit", killCaffeinate);
 process.on("SIGTERM", killCaffeinate);
 process.on("SIGINT", killCaffeinate);
+process.on("exit", killDevicesHub);
+process.on("SIGTERM", killDevicesHub);
+process.on("SIGINT", killDevicesHub);
 syncKeepAwake();
 setInterval(syncKeepAwake, 20000);
 // 空会话定期清理：每小时一次。启动时已经跑过一次，但用户可能几天不重启

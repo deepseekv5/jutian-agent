@@ -726,6 +726,8 @@ var ModelFallback = class {
     this.models = models;
     this.maxResets = maxResets;
   }
+  models;
+  maxResets;
   idx = 0;
   resets = 0;
   get current() {
@@ -899,6 +901,7 @@ var TurnBudget = class {
   constructor(maxSessionTurns = DEFAULT_MAX_SESSION_TURNS) {
     this.maxSessionTurns = maxSessionTurns;
   }
+  maxSessionTurns;
   sessionCount = 0;
   /** 返回本轮允许的最大 turn；超出会话上限返回 0（触发 MaxSessionTurns） */
   next(requested = MAX_TURNS) {
@@ -1096,6 +1099,7 @@ function buildRequestBody(messages, toolsSchema, opts) {
     // toolNameHint 是内部压缩豁免提示（v18.7.0），只落库不出网
     messages: (opts.wrapUp ? [...msgs, { role: "user", content: "\u5DF2\u63A5\u8FD1\u672C\u8F6E\u5DE5\u5177\u8C03\u7528\u4E0A\u9650\uFF0C\u8BF7\u57FA\u4E8E\u5DF2\u6709\u7ED3\u679C\u76F4\u63A5\u7ED9\u51FA\u6700\u7EC8\u7B54\u590D\uFF0C\u4E0D\u8981\u518D\u8C03\u7528\u5DE5\u5177\u3002" }] : msgs).map((m) => {
       const { toolNameHint: _hint, ...rest } = m;
+      void _hint;
       return rest;
     }),
     stream: true

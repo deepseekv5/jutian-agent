@@ -1688,6 +1688,7 @@ var SignalExtractorImpl = class {
   constructor(options = {}) {
     this.options = options;
   }
+  options;
   extract(messages) {
     const scan = scanMessages(messages);
     const rawText = scan.lastUserText;
@@ -2009,6 +2010,7 @@ var ComplexityScorerImpl = class {
   constructor(weights = DEFAULT_WEIGHTS) {
     this.weights = weights;
   }
+  weights;
   score(signals) {
     const computed = computeDetailedDimensions(signals, this.weights);
     const score = round(computed.total);
@@ -2812,6 +2814,7 @@ var TaskAnalyzerImpl = class {
   constructor(options = {}) {
     this.options = options;
   }
+  options;
   analyze(signals) {
     const classification = classifyDomains(signals);
     const risk = gradeRisk(signals);
@@ -6970,6 +6973,7 @@ function buildBlocks(messages, firstUserIndex, importanceOf, profile) {
       i += 1;
     }
   }
+  void firstUserIndex;
   return blocks;
 }
 function splitTurns(messages) {
@@ -8220,6 +8224,7 @@ var RingBuffer = class {
     }
     this.buf = new Array(capacity);
   }
+  capacity;
   buf;
   head = 0;
   size = 0;
@@ -8602,6 +8607,7 @@ var ExecutionScheduler = class {
     this.sleep = opts.sleep || defaultSleep;
     this.emitProgress = opts.emitProgress !== false;
   }
+  executor;
   stepTimeoutMs;
   globalTimeoutMs;
   maxRetries;
@@ -8760,6 +8766,7 @@ var ExecutionScheduler = class {
     this.emitMetric("scheduler.success", success ? 1 : 0);
     this.emitMetric("scheduler.duration", durationMs);
     this.emitPhase("scheduler.done", `\u6210\u529F=${success} \u5931\u8D25=${failed.length} \u964D\u7EA7=${degraded.length} \u8DF3\u8FC7=${skipped.length} \u4E2D\u6B62=${aborted} \u8D85\u65F6=${timedOut}`);
+    void plan;
     return { results, success, failed, degraded, skipped, aborted, timedOut, attempts, records, durationMs };
   }
   /** 执行单步（含重试、单步超时、中止响应），返回结构化结果。 */

@@ -261,6 +261,7 @@ var GEMINI_TOOL_DEFS = [
   }
 ];
 function getToolSet(model) {
+  void model;
   return GEMINI_TOOL_DEFS;
 }
 var TOOL_ALIASES = {
