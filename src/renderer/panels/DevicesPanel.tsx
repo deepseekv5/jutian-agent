@@ -41,7 +41,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTheme } from '../hooks/useTheme'
 import { useLanguage } from '../hooks/useLanguage'
-import { requestJson, post, del } from '../api'
+import { requestJson, post, del, storedUiToken } from '../api'
 import { relativeShort } from '../utils/datetime'
 
 /* ─── 契约类型 ───────────────────────────────────────────── */
@@ -223,6 +223,16 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
   const [peerMsg, setPeerMsg] = useState<{ text: string; bad: boolean } | null>(null)
   // 远程桌面：主机 VNC（5900）探测结果——probe 探测中 / open / closed
   const [vncStatus, setVncStatus] = useState<'probe' | 'open' | 'closed'>('probe')
+  // v18.9.1 远程操控：VNC 一键配置 / 文件互传 / 自动组网开关
+  const [vncSetupOpen, setVncSetupOpen] = useState(false)
+  const [vncAdminPw, setVncAdminPw] = useState('')
+  const [vncSetupBusy, setVncSetupBusy] = useState(false)
+  const [vncSetupMsg, setVncSetupMsg] = useState<{ text: string; bad: boolean } | null>(null)
+  const [sharedFiles, setSharedFiles] = useState<{ id: string; name: string; size: number; ts: number }[]>([])
+  const [uploadBusy, setUploadBusy] = useState(false)
+  const [fileMsg, setFileMsg] = useState<{ text: string; bad: boolean } | null>(null)
+  const [autoPairOn, setAutoPairOn] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   const inElectron = useMemo(() => /Electron\/\d+/.test(typeof navigator !== 'undefined' ? navigator.userAgent : ''), [])
   const installCmd = useMemo(() => cloudflaredInstallCmd(), [])
@@ -248,13 +258,15 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
   }, [])
 
   const load = useCallback(async () => {
-    const [infoR, tunnelR, histR, discR, peersR, vncR] = await Promise.allSettled([
+    const [infoR, tunnelR, histR, discR, peersR, vncR, filesR, apR] = await Promise.allSettled([
       requestJson<DevicesInfo>('/api/devices/info', { timeoutMs: 8000 }),
       requestJson<TunnelStatus>('/api/devices/tunnel/status', { timeoutMs: 8000 }),
       requestJson<HistoryResp>('/api/devices/history', { timeoutMs: 8000 }),
       requestJson<DiscoverResp>('/api/devices/discover', { timeoutMs: 8000 }),
       requestJson<PeersResp>('/api/devices/peers', { timeoutMs: 8000 }),
       requestJson<{ open: boolean }>('/api/devices/vnc/status', { timeoutMs: 8000 }),
+      requestJson<{ items: { id: string; name: string; size: number; ts: number }[] }>('/api/devices/files', { timeoutMs: 8000 }),
+      requestJson<{ enabled: boolean }>('/api/devices/autopair', { timeoutMs: 8000 }),
     ])
     if (infoR.status === 'fulfilled') {
       setInfo(infoR.value)
@@ -277,6 +289,8 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
     if (peersR.status === 'fulfilled') setPeers(listOf<PeerItem>(peersR.value))
     // 远程桌面：VNC 探测同样静默容错
     if (vncR.status === 'fulfilled') setVncStatus(vncR.value?.open ? 'open' : 'closed')
+    if (filesR.status === 'fulfilled') setSharedFiles(Array.isArray(filesR.value?.items) ? filesR.value.items : [])
+    if (apR.status === 'fulfilled') setAutoPairOn(apR.value?.enabled === true)
     setLoading(false)
   }, [])
 
@@ -1007,6 +1021,24 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
                     {t('「打开工作台」直达对方完整界面；对方浏览器未配对时会先进对方配对页——在对方面板生成码输码即可。', '"Open workspace" goes straight to the peer\'s full UI; unpaired browsers land on its pair gate — just enter a code generated in the peer\'s panel.')}
                   </div>
                 )}
+                {/* 自动组网开关（v18.9.1）：双端开启后同网免输码互信 */}
+                <div className="flex items-center gap-2 pt-1.5 border-t mt-1" style={{ borderColor: c.borderLight }}>
+                  <div className="text-[11px] flex-1">
+                    <span style={{ color: c.textSecondary }}>{t('自动组网（实验）', 'Auto-pairing (experimental)')}</span>
+                    <div className="text-[10px]" style={{ color: c.textMuted }}>
+                      {t('开启后，同一局域网内运行巨天的设备互相发现时免输码自动接入（双方都开启才生效）。默认关闭。', 'When on, Jutian instances on the same LAN pair automatically on discovery (both sides must enable). Off by default.')}
+                    </div>
+                  </div>
+                  <button onClick={async () => {
+                    const next = !autoPairOn
+                    setAutoPairOn(next)
+                    try { await post('/api/devices/autopair', { enabled: next }) } catch { setAutoPairOn(!next) }
+                  }} className="w-9 h-5 rounded-full relative transition-colors shrink-0"
+                    style={{ background: autoPairOn ? c.accent : c.surfaceInput, border: `1px solid ${c.borderLight}` }}
+                    role="switch" aria-checked={autoPairOn}>
+                    <span className="absolute top-0.5 w-4 h-4 rounded-full transition-all" style={{ left: autoPairOn ? 18 : 2, background: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,.2)' }} />
+                  </button>
+                </div>
               </div>
             </>
           )}
@@ -1068,28 +1100,147 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
         </div>
       </div>
 
-      {/* 远程桌面（v18.9.0）：noVNC over 云隧道/局域网，浏览器上直接操控本机 */}
+      {/* 远程操控（v18.9.1）：远程桌面（noVNC）+ 远程终端 + 链接化交付 */}
       <div className="px-5 py-4 border-b" style={{ borderColor: c.borderLight }}>
         <div className="flex items-center gap-2 mb-2">
-          <span className="text-[13px] font-medium" style={{ color: c.text }}>{t('远程桌面', 'Remote Desktop')}</span>
+          <span className="text-[13px] font-medium" style={{ color: c.text }}>{t('远程操控', 'Remote Control')}</span>
           {vncStatus === 'open' && (
             <span className="text-[10.5px] px-2 py-0.5 rounded-full" style={{ background: 'rgba(52,199,89,.14)', color: '#34c759' }}>{t('VNC 已就绪', 'VNC ready')}</span>
           )}
           <span className="flex-1" />
-          {accentBtn(t('打开远程桌面', 'Open Remote Desktop'), () => {
+        </div>
+
+        {/* 可复制的接入链接（不跳转——用户自己拿去任何设备打开） */}
+        <div className="space-y-1.5 mb-2">
+          {info?.lanIps?.[0] && (
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[10.5px] shrink-0" style={{ color: c.textMuted }}>{t('局域网', 'LAN')}</span>
+              <code className="text-[11px] px-2 py-0.5 rounded font-mono truncate" style={{ background: c.surfaceInput, color: c.text, maxWidth: 380 }}>
+                {`http://${info.lanIps[0]}:${info.port}/#/remote-desk`}
+              </code>
+              <button onClick={() => { try { navigator.clipboard.writeText(`http://${info.lanIps[0]}:${info.port}/#/remote-desk`); setVncSetupMsg({ text: t('局域网链接已复制', 'LAN link copied'), bad: false }) } catch {} }}
+                className="text-[10.5px] px-2 py-0.5 rounded" style={{ color: c.accent }}>{t('复制', 'Copy')}</button>
+            </div>
+          )}
+          {tunnel?.url && (
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[10.5px] shrink-0" style={{ color: c.textMuted }}>{t('云隧道', 'Tunnel')}</span>
+              <code className="text-[11px] px-2 py-0.5 rounded font-mono truncate" style={{ background: c.surfaceInput, color: c.text, maxWidth: 380 }}>
+                {`${tunnel.url}/#/remote-desk`}
+              </code>
+              <button onClick={() => { try { navigator.clipboard.writeText(`${tunnel!.url}/#/remote-desk`); setVncSetupMsg({ text: t('隧道链接已复制', 'Tunnel link copied'), bad: false }) } catch {} }}
+                className="text-[10.5px] px-2 py-0.5 rounded" style={{ color: c.accent }}>{t('复制', 'Copy')}</button>
+            </div>
+          )}
+        </div>
+
+        {/* 操作行 */}
+        <div className="flex items-center gap-2 flex-wrap">
+          {accentBtn(t('本机打开', 'Open here'), () => {
             const w = window.open(location.origin + location.pathname + '#/remote-desk', '_blank')
             w?.focus()
-          }, { disabled: false, title: t('在新标签页打开 noVNC 客户端', 'Open the noVNC client in a new tab') })}
+          }, { title: t('在本机新标签页打开 noVNC', 'Open noVNC in a local tab') })}
+          {accentBtn(t('远程终端', 'Terminal'), () => {
+            const w = window.open(location.origin + location.pathname + '#/terminal', '_blank')
+            w?.focus()
+          }, { title: t('全屏 xterm 终端（网页端）', 'Fullscreen xterm terminal in browser') })}
+          {accentBtn(vncSetupOpen ? t('收起配置', 'Hide setup') : t('一键配置 VNC', 'Auto-setup VNC'), () => setVncSetupOpen((v) => !v), { title: t('macOS：输入管理密码自动开启屏幕共享并设置 VNC 密码', 'macOS: enable Screen Sharing and set VNC password with the admin password') })}
         </div>
-        <div className="text-[11px] leading-relaxed" style={{ color: c.textMuted }}>
+
+        {/* 一键配置（行内展开） */}
+        {vncSetupOpen && (
+          <div className="mt-2 rounded-lg p-2.5 space-y-2" style={{ border: `1px solid ${c.borderLight}`, background: c.surfaceCard }}>
+            <div className="text-[10.5px] leading-relaxed" style={{ color: c.textTertiary }}>
+              {t('输入本机管理员密码，自动完成：开启屏幕共享 → 设置 VNC 密码（与管理密码相同）→ 重启服务 → 探测就绪。密码只用于本机 sudo，不落盘不上传。', 'Enter the local admin password: enable Screen Sharing, set the VNC password (same as admin), restart the service and probe. The password is only used for local sudo — never stored or uploaded.')}
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <input type="password" value={vncAdminPw} onChange={(e) => setVncAdminPw(e.target.value)}
+                placeholder={t('本机管理密码', 'Admin password')}
+                className="px-2.5 py-1.5 rounded-lg text-[11.5px] outline-none"
+                style={{ width: 180, background: c.surfaceInput, border: `1px solid ${c.borderLight}`, color: c.text }} />
+              {accentBtn(vncSetupBusy ? t('配置中…', 'Setting up…') : t('开始配置', 'Run setup'), async () => {
+                if (!vncAdminPw || vncSetupBusy) return
+                setVncSetupBusy(true); setVncSetupMsg(null)
+                try {
+                  const r = await post<{ success?: boolean; open?: boolean; error?: string; hint?: string }>('/api/devices/vnc/setup', { adminPassword: vncAdminPw }, { timeoutMs: 60000 })
+                  if (r?.success) { setVncSetupMsg({ text: t('配置完成，VNC 已就绪', 'Setup done — VNC ready'), bad: false }); setVncStatus('open'); setVncAdminPw('') }
+                  else setVncSetupMsg({ text: String(r?.error || '配置失败') + (r?.hint ? '：' + r.hint : ''), bad: true })
+                } catch (e) { setVncSetupMsg({ text: String((e as Error)?.message || e), bad: true }) }
+                setVncSetupBusy(false)
+              }, { disabled: vncSetupBusy || !vncAdminPw })}
+            </div>
+          </div>
+        )}
+        {vncSetupMsg && (
+          <div className="mt-1.5 text-[10.5px]" style={{ color: vncSetupMsg.bad ? '#e5484d' : '#34c759' }}>{vncSetupMsg.text}</div>
+        )}
+
+        <div className="text-[10.5px] mt-1.5 leading-relaxed" style={{ color: c.textMuted }}>
           {vncStatus === 'open' ? (
-            t('检测到主机 VNC 服务（5900）在线。通过局域网或云隧道均可连接——远程浏览器打开同一地址，输入主机屏幕共享密码即可操作这台电脑。', 'Host VNC service (5900) detected. Works over LAN or cloud tunnel — open the same address from any browser and enter the host screen-sharing password.')
+            t('VNC 就绪：把上面链接发给任何设备（手机/电脑），打开后输入 VNC 密码即可操控这台电脑；远程终端无需密码（已配对设备直连）。', 'VNC ready: share the links above — open on any device and enter the VNC password to control this machine. The remote terminal needs no extra password (paired devices connect directly).')
           ) : vncStatus === 'closed' ? (
-            t('未检测到主机 VNC 服务（5900 端口）。macOS：系统设置 → 通用 → 共享 → 屏幕共享（开启后此处变绿）；Windows：安装 TigerVNC Server。', 'No host VNC service on port 5900. macOS: System Settings → General → Sharing → Screen Sharing (turn it on and this turns green). Windows: install TigerVNC Server.')
+            t('未检测到 VNC（5900 端口）。macOS 点「一键配置 VNC」全自动开启；Windows：winget install TigerVNC.TigerVNC；远程终端不受影响可先用。', 'No VNC on port 5900. macOS: use "Auto-setup VNC" above; Windows: winget install TigerVNC.TigerVNC. The remote terminal works regardless.')
           ) : (
             t('正在探测主机 VNC 服务（5900 端口）…', 'Probing host VNC service (port 5900)…')
           )}
         </div>
+      </div>
+
+      {/* 文件互传（v18.9.1）：设备 ⇄ 主机收件箱 */}
+      <div className="px-5 py-4 border-b" style={{ borderColor: c.borderLight }}>
+        <div className="flex items-center gap-2 mb-2">
+          <span className="text-[13px] font-medium" style={{ color: c.text }}>{t('文件互传', 'File Transfer')}</span>
+          <span className="flex-1" />
+          {accentBtn(uploadBusy ? t('发送中…', 'Sending…') : t('发送文件', 'Send file'), () => fileInputRef.current?.click(), { disabled: uploadBusy, title: t('选文件后发到本机收件箱，任何已配对设备可下载', 'Pick a file to put it in the inbox for any paired device') })}
+          <input ref={fileInputRef} type="file" multiple className="hidden"
+            onChange={(e) => {
+              const files = [...(e.target.files || [])]
+              if (!files.length) return
+              setUploadBusy(true); setFileMsg(null)
+              ;(async () => {
+                try {
+                  for (const f of files) {
+                    const b64 = await new Promise<string>((resolve, reject) => {
+                      const r = new FileReader()
+                      r.onload = () => resolve(String(r.result || '').split(',')[1] || '')
+                      r.onerror = () => reject(new Error('读取失败'))
+                      r.readAsDataURL(f)
+                    })
+                    const r = await post<{ success?: boolean; error?: string }>('/api/devices/files', { name: f.name, b64 }, { timeoutMs: 120000 })
+                    if (!r?.success) throw new Error(r?.error || f.name + ' 上传失败')
+                  }
+                  setFileMsg({ text: t('已发送 ' + files.length + ' 个文件', 'Sent ' + files.length + ' file(s)'), bad: false })
+                } catch (err) { setFileMsg({ text: String((err as Error)?.message || err), bad: true }) }
+                setUploadBusy(false)
+                if (fileInputRef.current) fileInputRef.current.value = ''
+              })()
+            }} />
+        </div>
+        {sharedFiles.length > 0 ? (
+          <div className="space-y-1">
+            {sharedFiles.slice(0, 12).map((f) => {
+              const tok = storedUiToken()
+              const dl = `/api/devices/files/${encodeURIComponent(f.id)}/download` + (tok ? `?t=${encodeURIComponent(tok)}` : '')
+              return (
+                <div key={f.id} className="flex items-center gap-2 text-[11.5px]">
+                  <span className="truncate flex-1" style={{ color: c.textSecondary }} title={f.name}>{f.name}</span>
+                  <span className="text-[10px] font-mono shrink-0" style={{ color: c.textMuted }}>{f.size > 1048576 ? (f.size / 1048576).toFixed(1) + 'MB' : Math.max(1, Math.round(f.size / 1024)) + 'KB'}</span>
+                  <a href={dl} download={f.name} className="text-[10.5px] px-2 py-0.5 rounded shrink-0" style={{ color: c.accent }}>{t('下载', 'Download')}</a>
+                  <button onClick={async () => { try { await del('/api/devices/files/' + encodeURIComponent(f.id)); setSharedFiles((v) => v.filter((x) => x.id !== f.id)) } catch {} }}
+                    className="text-[10.5px] px-1.5 py-0.5 rounded shrink-0" style={{ color: c.textMuted }}>{t('删', 'Del')}</button>
+                </div>
+              )
+            })}
+            {sharedFiles.length > 12 && (
+              <div className="text-[10px]" style={{ color: c.textMuted }}>{t('仅显示最近 12 条，共 ' + sharedFiles.length + ' 个文件', 'Showing latest 12 of ' + sharedFiles.length)}</div>
+            )}
+          </div>
+        ) : (
+          <div className="text-[10.5px]" style={{ color: c.textMuted }}>
+            {t('还没有文件。手机/另一台电脑「发送文件」后，这里会出现下载链接；主机发的文件同样出现在已配对设备的列表里。', 'No files yet. Files sent from phones or other computers appear here with download links, and vice versa.')}
+          </div>
+        )}
+        {fileMsg && <div className="mt-1.5 text-[10.5px]" style={{ color: fileMsg.bad ? '#e5484d' : '#34c759' }}>{fileMsg.text}</div>}
       </div>
 
       {/* 底注 */}
