@@ -13,6 +13,7 @@ One sentence in, finished work out.
 [![Platform](https://img.shields.io/badge/macOS%20·%20Windows%20·%20Linux%20·%20Android-3b82f6?style=for-the-badge&labelColor=0a0a0b)](https://github.com/deepseekv5/jutian-agent/releases)
 [![License](https://img.shields.io/badge/MIT-10a37f?style=for-the-badge&labelColor=0a0a0b)](./LICENSE)
 [![Stars](https://img.shields.io/github/stars/deepseekv5/jutian-agent?style=for-the-badge&labelColor=0a0a0b&color=f5b301)](https://github.com/deepseekv5/jutian-agent/stargazers)
+[![Downloads](https://img.shields.io/github/downloads/deepseekv5/jutian-agent/total?style=for-the-badge&label=Downloads&labelColor=0a0a0b&color=3b82f6)](https://github.com/deepseekv5/jutian-agent/releases)
 
 [Download](https://github.com/deepseekv5/jutian-agent/releases) · [Website](https://deepseekv5.github.io/jutian-agent/) · [Quick Start](#quick-start) · [Docs](#docs) · [Architecture](#architecture) · [FAQ](#faq)
 

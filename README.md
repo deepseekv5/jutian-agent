@@ -11,6 +11,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/deepseekv5/jutian-agent/ci.yml?branch=main&style=for-the-badge&label=CI&labelColor=0a0a0b)](https://github.com/deepseekv5/jutian-agent/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/deepseekv5/jutian-agent?style=for-the-badge&labelColor=0a0a0b&color=10a37f)](https://github.com/deepseekv5/jutian-agent/releases)
 [![Stars](https://img.shields.io/github/stars/deepseekv5/jutian-agent?style=for-the-badge&labelColor=0a0a0b&color=f5b301)](https://github.com/deepseekv5/jutian-agent/stargazers)
+[![Downloads](https://img.shields.io/github/downloads/deepseekv5/jutian-agent/total?style=for-the-badge&label=%E4%B8%8B%E8%BD%BD&labelColor=0a0a0b&color=3b82f6)](https://github.com/deepseekv5/jutian-agent/releases)
 [![Platform](https://img.shields.io/badge/macOS%20·%20Windows%20·%20Linux%20·%20Android-3b82f6?style=for-the-badge&labelColor=0a0a0b)](https://github.com/deepseekv5/jutian-agent/releases)
 [![Docs](https://img.shields.io/badge/docs-12%20篇-8b5cf6?style=for-the-badge&labelColor=0a0a0b)](#docs)
 [![License](https://img.shields.io/badge/MIT-10a37f?style=for-the-badge&labelColor=0a0a0b)](./LICENSE)
