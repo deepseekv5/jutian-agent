@@ -42,6 +42,8 @@ export async function streamChatViaServer(
   callbacks: StreamCallbacks,
   signal?: AbortSignal,
   extraTools?: { name: string; description: string; parameters: unknown }[],
+  /** v18.9.0 跨设备接力：会话 id——服务端据此把流式事件 fan-out 给其他端订阅者 */
+  sessionId?: string,
 ): Promise<void> {
   const disabled = (() => { try { return JSON.parse(localStorage.getItem('harness-disabled-tools') || '[]') } catch { return [] } })()
   const tools = [...BUILTIN_TOOLS, ...(extraTools || [])]
@@ -81,6 +83,7 @@ export async function streamChatViaServer(
           confirmations,
           approvedScopes,
           engine: (settings.agentEngine === 'ultra' || settings.agentEngine === 'auto' || settings.agentEngine === 'super') ? settings.agentEngine : undefined,
+          sessionId: sessionId || undefined,
         }),
         signal,
       })

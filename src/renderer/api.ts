@@ -23,7 +23,7 @@ import { describeError } from '../shared/errors'
  */
 export const UI_TOKEN_STORAGE_KEY = 'jt_ui'
 
-function storedUiToken(): string {
+export function storedUiToken(): string {
   try {
     if (/Electron\/\d+/.test(navigator.userAgent)) return '' // 桌面由 webRequest 注入，前端不掺和
     return localStorage.getItem(UI_TOKEN_STORAGE_KEY) || ''

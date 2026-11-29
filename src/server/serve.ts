@@ -3579,7 +3579,20 @@ function deviceRemoteToken() {
   return t;
 }
 
-http.createServer(async (req, res) => {
+// v18.9.0 跨设备接力：会话级 live 订阅表。发起端在 /api/agent/run 的 send 里
+// fan-out（见下方 send 包装）；跟随端经 GET /api/sessions/:id/live 订阅。
+// 值为 Set<res>（每个跟随端一个 SSE 连接）；断开由端点的 req.on('close') 清理。
+var __liveSubs = new Map();
+function __liveFanRaw(sid, obj) {
+  const set = __liveSubs.get(String(sid || ""));
+  if (!set) return;
+  for (const r of set) { try { r.write("data: " + JSON.stringify(obj) + "\n\n") } catch {} }
+}
+function __liveFanSessionsChanged(sid) {
+  __liveFanRaw(sid, { type: "sessions-changed", sid: String(sid || "") });
+}
+
+const httpServer = http.createServer(async (req, res) => {
   if (req.method === "OPTIONS") {
     const c = corsHeaders(req);
     if (!c) { res.writeHead(403); res.end(); return; } // 不可信 Origin：不给 CORS 头
@@ -3618,7 +3631,11 @@ http.createServer(async (req, res) => {
     // 多设备互联（v18.8）：配对链路公开路径免 App 令牌——手机经 cloudflared
     // 隧道访问时请求来自本机回环（cloudflared 转发），要先于 token 拿到配对页与
     // 配对信息。静态入口仅对隧道域名放行；本机浏览器（Host=localhost）行为不变。
-    if (__fromLoopbackUI && url.pathname !== "/api/health" && !isDevicesPublicPath(url, req)) {
+    // v18.9：隧道域名的请求跳过 App 门卫——它代表的是**外部设备**（cloudflared
+    // 只是从本机转发），应按「远程」口径走下方配对令牌校验。此前隧道请求撞进
+    // App 门卫的浏览器判定（sec-fetch-site）被 403 HTML，历史/模型永远同步不了。
+    const __viaTunnel = isTunnelHost(req.headers.host);
+    if (__fromLoopbackUI && !__viaTunnel && url.pathname !== "/api/health" && !isDevicesPublicPath(url, req)) {
       // 保底通道（v12.4）：Electron 自身的 UA 必须放行。
       // webRequest 注入头在个别机器/时序下可能未生效，一旦失效窗口就会被
       // 自己的门卫拦住 = 「应用无法启动」（用户在其他电脑上实测踩过）。
@@ -3728,7 +3745,8 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
     const ra = String(req.socket.remoteAddress || "");
     return ra === "127.0.0.1" || ra === "::1" || ra === "::ffff:127.0.0.1";
   })();
-  if (!__isLocal && !isDevicesPublicRemote(url)) {
+  // v18.9：隧道域请求（回环转发，代表外部设备）与非本机请求同走配对令牌校验
+  if ((!__isLocal || isTunnelHost(req.headers.host)) && !isDevicesPublicRemote(url)) {
     const __token = (() => {
       try {
         const o = JSON.parse(fs.readFileSync(path.join(DATA_DIR, "remote.json"), "utf-8"));
@@ -3946,7 +3964,23 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
         "Connection": "keep-alive",
         "X-Accel-Buffering": "no",
       });
-      const send = (obj) => { try { res.write("data: " + JSON.stringify(obj) + "\n\n") } catch {} };
+      const send = (obj) => {
+        try { res.write("data: " + JSON.stringify(obj) + "\n\n") } catch {}
+        // v18.9.0 跨设备接力：同一会话的流式事件 fan-out 给其他端订阅者
+        // （/api/sessions/:id/live）。跟随端收到的字段与发起端语义一致。
+        const __sid = String(payload.sessionId || payload.session_id || "");
+        if (__sid && __liveSubs.has(__sid)) {
+          const t = String(obj.type || "");
+          if (t === "chunk") __liveFanRaw(__sid, { type: "live-delta", sid: __sid, delta: obj.text });
+          else if (t === "thinking") __liveFanRaw(__sid, { type: "live-thinking", sid: __sid, delta: obj.text });
+          else if (t === "tool_start" || t === "tool_end") __liveFanRaw(__sid, { type: "live-tool", sid: __sid, toolCall: obj.tool });
+          else if (t === "done") { __liveFanRaw(__sid, { type: "live-end", sid: __sid, stopped: obj.stopped }); __liveFanSessionsChanged(__sid); }
+          else if (t === "error") __liveFanRaw(__sid, { type: "live-end", sid: __sid, error: obj.message });
+        }
+      };
+      // 生成开始的广播（订阅端清空跟随缓冲进入 active 态）
+      const __liveSid0 = String(payload.sessionId || payload.session_id || "");
+      if (__liveSid0) __liveFanRaw(__liveSid0, { type: "live-start", sid: __liveSid0 });
       const abort = new AbortController();
       // v15.3.0：15s 注释心跳——长工具调用期间没有数据帧，代理/浏览器会判定连接已死
       const heartbeat = setInterval(() => { try { res.write(": ping\n\n") } catch {} }, 15000);
@@ -5664,6 +5698,74 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
         if (want) { r = DH.startMdns(); } else { DH.stopMdns(); }
         return json(res, { running: !!DH.info().mdns.running, ...(r && (r as { error?: string }).error ? { error: (r as { error?: string }).error } : {}) });
       }
+
+      // GET /api/devices/vnc/status（v18.9.0）：探测本机 VNC 服务（远程桌面前提）
+      // 1 秒内 TCP 握手 127.0.0.1:VNC_PORT 成功即 open。无敏感信息但需令牌（拓扑信息）。
+      if (url.pathname === "/api/devices/vnc/status" && req.method === "GET") {
+        if (!__devAuthed()) return json(res, { error: "未授权：需要 App 令牌或已配对设备令牌" }, 401);
+        const __vncPort = parseInt(process.env.VNC_PORT || "5900", 10) || 5900;
+        const NET_S = require("net");
+        const open = await new Promise<boolean>((resolve) => {
+          const s = NET_S.connect({ host: "127.0.0.1", port: __vncPort });
+          const done = (v: boolean) => { try { s.destroy() } catch {}; resolve(v); };
+          s.setTimeout(1000, () => done(false));
+          s.once("connect", () => done(true));
+          s.once("error", () => done(false));
+        });
+        return json(res, { open, port: __vncPort });
+      }
+
+      // ═══ 电脑之间的对等互联（v18.9）：互发现 + 互联清单 + 输码接入 ═══
+      // 全部要令牌（不进 DEVICES_PUBLIC_APIS）：发现结果与清单都是网络拓扑信息，
+      // 对外暴露面收敛到「本机 App 窗口 + 已配对设备」。token 门卫同上方 __devAuthed。
+      // 桌面 A ←→ 桌面 B 的闭环：
+      //   B 面板生成二维码/链接（#/pair?host=..&port=..&code=..，已有）→
+      //   A 面板输码（或扫 B 的码）→ 调 A 自己 serve 的 /api/devices/peers/proxy-pair →
+      //   A 的 serve 后端向 B 的 /api/devices/pair 发起 server-to-server 配对
+      //   （无 CORS、Node 请求无 Origin 头）→ 拿到 B 的 remote token 存进 peers.json。
+      if (url.pathname === "/api/devices/discover" && req.method === "GET") {
+        if (!__devAuthed()) return json(res, { error: "未授权：需要 App 令牌或已配对设备令牌" }, 401);
+        return json(res, { items: DH.discoverList() });
+      }
+      if (url.pathname === "/api/devices/peers" && req.method === "GET") {
+        if (!__devAuthed()) return json(res, { error: "未授权：需要 App 令牌或已配对设备令牌" }, 401);
+        return json(res, { items: DH.peersList() });
+      }
+      if (url.pathname === "/api/devices/peers" && req.method === "POST") {
+        if (!__devAuthed()) return json(res, { error: "未授权：需要 App 令牌或已配对设备令牌" }, 401);
+        let d: Record<string, unknown> = {};
+        try { d = await body(req); } catch { return json(res, { error: "请求体不合法" }, 400); }
+        const r = DH.peersAdd(d);
+        if (!r.ok) return json(res, { error: r.error }, r.status);
+        // 出参不含 token（peerPublic 已剥），走 json() 安全
+        return json(res, { peer: r.peer, created: r.created }, r.created ? 201 : 200);
+      }
+      // 注意：proxy-pair 必须排在 :id 路由之前（否则 "proxy-pair" 会被当成 id）
+      if (url.pathname === "/api/devices/peers/proxy-pair" && req.method === "POST") {
+        if (!__devAuthed()) return json(res, { error: "未授权：需要 App 令牌或已配对设备令牌" }, 401);
+        let d: Record<string, unknown> = {};
+        try { d = await body(req); } catch { return json(res, { error: "请求体不合法" }, 400); }
+        const r = await DH.proxyPair(d);
+        if (!r.ok) return json(res, { success: false, error: r.error, ...(r.retryAfterMs != null ? { retryAfterMs: r.retryAfterMs } : {}) }, r.status);
+        return json(res, { success: true, peer: r.peer });
+      }
+      const __peerM = url.pathname.match(/^\/api\/devices\/peers\/([^/]+)\/(check|url)$/);
+      if (__peerM && __peerM[2] === "check" && req.method === "POST") {
+        if (!__devAuthed()) return json(res, { error: "未授权：需要 App 令牌或已配对设备令牌" }, 401);
+        const r = await DH.peersCheck(decodeURIComponent(__peerM[1]));
+        return json(res, r, 200);
+      }
+      if (__peerM && __peerM[2] === "url" && req.method === "GET") {
+        if (!__devAuthed()) return json(res, { error: "未授权：需要 App 令牌或已配对设备令牌" }, 401);
+        const r = DH.peerUrlById(decodeURIComponent(__peerM[1]));
+        if (!r.ok) return json(res, { error: r.error }, 404);
+        return json(res, { url: r.url });
+      }
+      if (!__peerM && /^\/api\/devices\/peers\/[^/]+$/.test(url.pathname) && req.method === "DELETE") {
+        if (!__devAuthed()) return json(res, { error: "未授权：需要 App 令牌或已配对设备令牌" }, 401);
+        const r = DH.peersDelete(decodeURIComponent(url.pathname.slice("/api/devices/peers/".length)));
+        return r.ok ? json(res, { ok: true }) : json(res, { error: "互联设备不存在" }, 404);
+      }
     }
 
     // ─── 会话/消息/记忆 — 统一 SQLite（ly-next 单一数据源）───
@@ -5715,6 +5817,31 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
         else return json(res, { error: "未知 action" }, 400);
         return json(res, { mission: MISSION_TRACKER.get(id), summary: MISSION_TRACKER.summary(id) });
       } catch (e) { return json(res, { error: String(e.message || e) }, 400); }
+    }
+
+    // GET /api/sessions/:id/live —— 跨设备接力订阅端（v18.9.0，SSE）
+    // 发起端 /api/agent/run 的流式事件经 __liveFanRaw fan-out 到这里。
+    // 门卫：远程门卫已校验配对 token（/api/* 口径）；本机 Electron 走 X-App-Token。
+    if (req.method === "GET" && /^\/api\/sessions\/[^/]+\/live$/.test(url.pathname)) {
+      const __sid = decodeURIComponent(url.pathname.split("/")[3] || "");
+      if (!__sid) return json(res, { error: "缺少会话 id" }, 400);
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",
+      });
+      let set = __liveSubs.get(__sid);
+      if (!set) { set = new Set(); __liveSubs.set(__sid, set); }
+      set.add(res);
+      try { res.write("data: " + JSON.stringify({ type: "live-joined", sid: __sid }) + "\n\n") } catch {}
+      const __hb = setInterval(() => { try { res.write(": ping\n\n") } catch {} }, 15000);
+      req.on("close", () => {
+        clearInterval(__hb);
+        const s = __liveSubs.get(__sid);
+        if (s) { s.delete(res); if (s.size === 0) __liveSubs.delete(__sid); }
+      });
+      return;
     }
 
     // GET /api/sessions
@@ -7862,8 +7989,38 @@ async function autoBackupTick() {
 }
 setTimeout(autoBackupTick, 90 * 1000);
 setInterval(autoBackupTick, 3600 * 1000);
+}); // ← createServer 回调闭合（v18.9.0 拆出 httpServer 变量以挂 upgrade/VNC 桥）
 
-}).listen(PORT, () => {
+// ─── 远程桌面 WS 桥（v18.9.0）：/api/devices/vnc = noVNC(浏览器) ⇄ 本机 VNC 服务 ───
+// websockify 语义：WS binary 帧与 VNC TCP 流逐字节双向转发。macOS 开「屏幕共享」
+// （127.0.0.1:5900）即可用；云隧道透传 WebSocket，外网浏览器可连。
+// 端口可用环境变量 VNC_PORT 覆盖。认证：?t= 配对令牌（远程浏览器）或
+// X-App-Token（Electron webRequest 对 upgrade 请求同样注入）。
+try {
+  const WS_LIB = require("ws");
+  const NET_LIB = require("net");
+  const VNC_PORT = parseInt(process.env.VNC_PORT || "5900", 10) || 5900;
+  const wss = new WS_LIB.Server({ noServer: true });
+  httpServer.on("upgrade", (req, socket, head) => {
+    let u;
+    try { u = new URL(req.url || "/", "http://localhost"); } catch { socket.destroy(); return; }
+    if (u.pathname !== "/api/devices/vnc") { socket.destroy(); return; }
+    const __supT = u.searchParams.get("t") || String(req.headers["x-remote-token"] || "");
+    const __appT = String(req.headers["x-app-token"] || "");
+    const __ok = (__appT && APP_UI_TOKEN && __appT === APP_UI_TOKEN) || (__supT && __supT === deviceRemoteToken());
+    if (!__ok) { try { socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n"); } catch {} socket.destroy(); return; }
+    wss.handleUpgrade(req, socket, head, (client) => {
+      const tcp = NET_LIB.connect({ host: "127.0.0.1", port: VNC_PORT }, () => { /* VNC 就绪，开始桥接 */ });
+      client.on("message", (d) => { try { tcp.write(Buffer.from(d)) } catch {} });
+      tcp.on("data", (d) => { try { if (client.readyState === 1) client.send(d) } catch {} });
+      const bye = () => { try { client.close() } catch {} try { tcp.destroy() } catch {} };
+      client.on("close", bye); client.on("error", bye);
+      tcp.on("close", bye); tcp.on("error", bye);
+    });
+  });
+} catch (e) { console.error("VNC 桥初始化失败:", e.message); }
+
+httpServer.listen(PORT, () => {
   console.log(`
   \u{1F43E} \u8001\u6538 Agent v2 \u2014 http://localhost:${PORT}
   ${Object.keys(TOOLS).length} tools | \u5355\u8FDB\u7A0B | \u4F4E\u5185\u5B58
@@ -7872,7 +8029,7 @@ setInterval(autoBackupTick, 3600 * 1000);
   // 失败只降级（局域网发现不可用），绝不影响主服务；退出清理见下方 stopDevicesHub。
   if (DEVICES_HUB) {
     try {
-      DEVICES_HUB.startDevicesHub({ port: PORT, version: PKG.version, hostname: os.hostname(), getRemoteToken: deviceRemoteToken });
+      DEVICES_HUB.startDevicesHub({ port: PORT, version: PKG.version, hostname: os.hostname(), getRemoteToken: deviceRemoteToken, dataDir: DATA_DIR });
       console.log("→ 设备中心已启动（mDNS: _jutian-agent._tcp）");
     } catch (e) { console.error("[devices] 启动失败:", (e && e.message) || e); }
   }

@@ -339,6 +339,18 @@ export function useChat(sessionId: string | null, settings: Settings, onFirstMes
     loadMessages()
   }, [sessionId, loadMessages])
 
+  // 跨设备接力（v18.9.0）：另一端生成结束时，本端拉取持久化结果替换本地视图
+  // （跟随端没有本地流式状态，直接以服务端快照为准）
+  useEffect(() => {
+    const h = (e: Event) => {
+      const d = (e as CustomEvent).detail || {}
+      if (d.sessionId && sessionIdRef.current && d.sessionId !== sessionIdRef.current) return
+      loadMessages()
+    }
+    window.addEventListener('chat-live-end', h)
+    return () => window.removeEventListener('chat-live-end', h)
+  }, [loadMessages])
+
   // 切换会话即中止在途请求：否则旧会话的流式/调研结果会继续写进新会话的消息列表
   useEffect(() => {
     return () => { abortRef.current?.abort() }
@@ -1295,7 +1307,7 @@ ${priorOutputs ? `前面 agent 已完成的工作（可基于它们继续）：$
         const { streamChatVercel } = await import('../engine/vercelStream')
         await streamChatVercel(settings, apiMessages, ...callArgs)
       } else if (engine === 'server') {
-        await streamChatViaServer(settings, apiMessages, ...callArgs)
+        await streamChatViaServer(settings, apiMessages, ...callArgs, sessionId)
       } else {
         await streamChat(settings, apiMessages, ...callArgs)
       }

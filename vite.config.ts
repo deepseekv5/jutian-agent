@@ -11,7 +11,7 @@ import { execSync as _exec } from 'node:child_process'
 // 静默打包陈旧代码 + CPU 88% 假性故障），自动恢复并放行
 if (fs.existsSync('index.html') && fs.readFileSync('index.html', 'utf8').includes('/assets/index-')) {
   console.warn('[vite-guard] 根 index.html 被产物污染——已自动从 git 恢复')
-  try { _exec('git checkout -- index.html'); console.warn('[vite-guard] 已恢复') } catch {}
+  try { _exec('git checkout -- index.html'); console.warn('[vite-guard] 已恢复') } catch { /* 恢复失败交由构建继续 */ }
 }
 export default defineConfig({
   root: '.',
@@ -28,6 +28,9 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
+    // v18.9.0：es2022——noVNC（core/rfb.js）源码含顶层 await，默认 target(chrome87)
+    // 编不过；运行环境是 Electron 33 (Chromium 130) 与近三年浏览器，es2022 全覆盖
+    target: 'es2022',
     // 关掉 sourcemap：体积减半，出错时看 dev 环境即可
     sourcemap: false,
     minify: 'esbuild',
