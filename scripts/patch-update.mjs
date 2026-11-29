@@ -112,9 +112,23 @@ async function main() {
   copyDir(path.join(ROOT, 'dist'), path.join(cur, 'dist'))
   copyDir(path.join(ROOT, 'electron'), path.join(cur, 'electron'))
   copyDir(path.join(ROOT, 'src', 'shared'), path.join(cur, 'src', 'shared'))
+  // v18.8.1：serve 的旁加载模块（devicesHub.cjs 等）住在 src/server/——此前 patch
+  // 清单没这一项，新增文件永远进不了 asar（patch 只能覆盖已有文件），Electron 里
+  // require 失败 → 设备端点 404 → SPA fallback 返回 HTML → 前端「响应不是合法 JSON」
+  copyDir(path.join(ROOT, 'src', 'server'), path.join(cur, 'src', 'server'))
+  // v18.8.1：后端运行时新增 npm 依赖清单（无 bundle 编译，require 走真实 node_modules）。
+  // 【维护约定】serve 侧新增 dependencies 时必须同步在此登记，否则 patch 出来的
+  // asar 缺包、Electron 里启动即挂（devDependencies 与纯前端依赖无需登记）。
+  const RUNTIME_NODE_MODULES = [
+    'bonjour-service', 'multicast-dns', 'dns-packet', 'thunky', 'fast-deep-equal',
+    '@leichtgewicht/ip-codec',
+  ]
+  for (const pkg of RUNTIME_NODE_MODULES) {
+    copyDir(path.join(ROOT, 'node_modules', pkg), path.join(cur, 'node_modules', pkg))
+  }
   fs.copyFileSync(path.join(ROOT, 'serve.cjs'), path.join(cur, 'serve.cjs'))
   fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(cur, 'package.json'))
-  log('已替换 dist / electron / serve.cjs / src/shared / package.json')
+  log('已替换 dist / electron / serve.cjs / src/shared / src/server / 运行时依赖 / package.json')
 
   // 4. 重打包（.node 原生模块继续 unpack 到 app.asar.unpacked）
   log('重打包 app.asar ...')
