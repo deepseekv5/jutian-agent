@@ -10,6 +10,7 @@ import MessageBubble from './MessageBubble'
 import BrandMark from '../app/BrandMark'
 import { useTheme } from '../hooks/useTheme'
 import { useLanguage } from '../hooks/useLanguage'
+import { useSessionLive } from '../hooks/useSessionLive'
 import { ASSISTANT_NAME } from '../brand'
 import { WELCOME, MODE_ACCENT, type ChatMode } from '../../shared/chatModes'
 
@@ -90,6 +91,12 @@ export default function ChatView({ messages, streamingId, chatMode = 'general', 
   const isStreaming = streamingId !== null
   const { c } = useTheme()
   const { t } = useLanguage()
+  // 跨设备接力（v18.9.0）：订阅服务端会话级 live 广播，另一端生成时跟随渲染
+  const live = useSessionLive(sessionId, isStreaming)
+  // 对端生成结束 → re-fetch 持久化消息（跟随端不经过本地流式状态）
+  useEffect(() => {
+    if (live.endTick > 0) window.dispatchEvent(new CustomEvent('chat-live-end', { detail: { sessionId } }))
+  }, [live.endTick, sessionId])
 
 
   // 网络阶段条（v13.5.2）：免费线路（OpenCode 等）高峰期首字节要排队很久，
@@ -552,6 +559,30 @@ export default function ChatView({ messages, streamingId, chatMode = 'general', 
                   {q.label}
                 </button>
               ))}
+            </div>
+          )}
+          {/* 跨设备接力（v18.9.0）：另一端正在生成本会话时，跟随渲染实时进度 */}
+          {live.active && !isStreaming && (
+            <div className="px-1 py-2">
+              <div className="text-[11px] mb-1 flex items-center gap-1.5" style={{ color: c.textTertiary }}>
+                <span className="inline-block w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: c.accent }} />
+                {t('另一设备正在回复…', 'Another device is replying…')}
+              </div>
+              <div className="rounded-xl px-3 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words glass" style={{ color: c.text, opacity: 0.92 }}>
+                {live.thinking && (
+                  <div className="text-[11.5px] whitespace-pre-wrap mb-2 opacity-60" style={{ color: c.textSecondary }}>{live.thinking.slice(-400)}</div>
+                )}
+                {live.content || '…'}
+                {live.toolCalls.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {live.toolCalls.map((tc: any) => (
+                      <span key={tc.id} className="text-[10.5px] px-1.5 py-0.5 rounded-md font-mono" style={{ background: c.bgInput, color: c.textTertiary }}>
+                        ⚙ {tc.name}{tc.status === 'running' ? ' …' : tc.status === 'error' ? ' ✗' : ' ✓'}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
           <div ref={bottomRef} />

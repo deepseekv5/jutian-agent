@@ -15,19 +15,33 @@
  *   GET  /api/devices/history         要 token -> { items: [{ time(ISO), ua, ip, deviceName }] }
  *   另有 POST /api/devices/mdns/toggle（面板按任务要求 mDNS 只展示，不接）
  *
- * 三个区块（上下排列，卡片风格对齐 MissionsPanel）：
+ * 电脑对等互联（电脑 ↔ 电脑，全部走本机相对路径——绝不从页面直连对方机器，跨源会被对方门卫拒）：
+ *   GET  /api/devices/discover            要 token -> { items: [{ name, host, port, ver, lastSeen }] }
+ *                                         （同网其他巨天实例，已排除自己；失败静默，后端未就绪不打断面板）
+ *   GET  /api/devices/peers               要 token -> { items: [{ id, name, host, port, addedAt, lastOkAt, online }] }
+ *                                         （token 不回传）
+ *   POST /api/devices/peers               要 token body { name, host, port, token } -> peers 单条（手工录入）
+ *   POST /api/devices/peers/proxy-pair    要 token body { host, port, code, name? } -> 服务端向对方 pair 发起配对，
+ *                                         成功返回 peers 单条形状（含 id）；失败 { success: false, error }
+ *   POST /api/devices/peers/:id/check     要 token -> { online, name? }
+ *   DELETE /api/devices/peers/:id         要 token
+ *
+ * 四个区块（上下排列，卡片风格对齐 MissionsPanel）：
  *   1. 本机服务：serve 端口 / 是否 Electron 内嵌 / 局域网 IP / mDNS 状态（只展示，广播由 serve 自动开）/
  *      局域网接入二维码（先取配对码再生成，过期自动刷新倒计时）+ 配对码大号展示
  *   2. 云隧道（Cloudflare）：cloudflared 安装检测（未装给各平台安装命令 + 「已安装好？点此刷新」）→
  *      启动/停止 → starting→ready → ready 后 trycloudflare URL + 该 URL 二维码 + logTail 折叠（最近 30 行）
  *   3. 已配对设备：history 列表（时间 / UA 摘要 / IP）+ 空态引导
+ *   4. 电脑互联：本网发现（discover → 输对方 6 位配对码 proxy-pair 接入）/
+ *      互联设备清单（打开对方工作台 · 测活 · 移除）/ 手工添加（高级，折叠）
  *
- * 轮询：info / tunnel/status / history 每 5s，document.hidden 时暂停（对齐 MissionsPanel 写法）。
+ * 轮询：info / tunnel/status / history / discover / peers 每 5s，document.hidden 时暂停
+ * （对齐 MissionsPanel 写法）；discover / peers 失败一律静默，不污染其余区块状态。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTheme } from '../hooks/useTheme'
 import { useLanguage } from '../hooks/useLanguage'
-import { requestJson, post } from '../api'
+import { requestJson, post, del } from '../api'
 import { relativeShort } from '../utils/datetime'
 
 /* ─── 契约类型 ───────────────────────────────────────────── */
@@ -55,6 +69,25 @@ interface HistoryItem { time: number | string; ua: string; ip: string; deviceNam
 /** 后端可能回 { items } 包装或裸数组——两种都接 */
 type HistoryResp = { items: HistoryItem[] } | HistoryItem[]
 
+/* ─── 电脑互联契约 ─────────────────────────────────────────── */
+
+interface DiscoverItem { name?: string; host: string; port: number; ver?: string; lastSeen?: number | string | null }
+interface PeerItem {
+  id: string
+  name?: string
+  host: string
+  port: number
+  addedAt?: number | string | null
+  lastOkAt?: number | string | null
+  online?: boolean
+}
+/** { items } 包装或裸数组都接（对齐 history 的宽容口径） */
+type DiscoverResp = { items: DiscoverItem[] } | DiscoverItem[]
+type PeersResp = { items: PeerItem[] } | PeerItem[]
+/** proxy-pair / 手工添加的出参：成功是 peers 单条形状；失败 { success:false, error } */
+type PeerActionResp = PeerItem & { success?: boolean; error?: string }
+interface PeerCheckResp { online?: boolean; name?: string }
+
 /** expiresAt 三种口径都接：ISO 字符串（serve.ts 实际返回）、毫秒、秒 */
 function normExpiry(v: unknown): number {
   if (typeof v === 'string' && v !== '' && !/^\d+$/.test(v)) {
@@ -63,6 +96,35 @@ function normExpiry(v: unknown): number {
   }
   const n = Number(v) || 0
   return n > 0 && n < 1e12 ? n * 1000 : n
+}
+
+/** 时间字段宽容归一：Date.parse 失败回 0（调用方以 0 判无效） */
+function normTs(v: unknown): number {
+  if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v
+  if (typeof v === 'string' && v !== '') {
+    const p = Date.parse(v)
+    if (Number.isFinite(p)) return p
+  }
+  return 0
+}
+
+/** 未知形状 → 数组：裸数组直接用，{ items: [...] } 取 items，其余空数组兜底 */
+function listOf<T>(raw: unknown): T[] {
+  if (Array.isArray(raw)) return raw as T[]
+  const items = (raw as { items?: unknown } | null | undefined)?.items
+  return Array.isArray(items) ? (items as T[]) : []
+}
+
+/** 发现项 / 手工录入目标是否同一台（host 不分大小写，port 数字比较） */
+function sameTarget(a: { host: string; port: number }, b: { host: string; port: number }): boolean {
+  return String(a.host || '').toLowerCase() === String(b.host || '').toLowerCase() && Number(a.port) === Number(b.port)
+}
+
+/** 打开对方工作台的 URL：IPv6 主机补方括号；始终 http 直达（对端未配对时走它的 PairGate） */
+function peerUrl(host: string, port: number): string {
+  const h = String(host || '')
+  const hostPart = h.includes(':') ? `[${h}]` : h
+  return `http://${hostPart}:${Number(port) || 80}/`
 }
 
 /** UA 摘要：系统 · 浏览器，一眼认出是哪台设备 */
@@ -141,6 +203,27 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(true)
 
+  // ── 电脑互联（第四区块）状态 ──
+  const [discover, setDiscover] = useState<DiscoverItem[]>([])
+  const [peers, setPeers] = useState<PeerItem[]>([])
+  // 本网发现里展开配对表单的那一项（同时只展开一行）
+  const [pairTarget, setPairTarget] = useState<DiscoverItem | null>(null)
+  const [pairInput, setPairInput] = useState('')
+  const [proxyBusy, setProxyBusy] = useState(false)
+  const [manualOpen, setManualOpen] = useState(false)
+  const [manual, setManual] = useState({ name: '', host: '', port: '', token: '' })
+  const [manualBusy, setManualBusy] = useState(false)
+  const [checkBusyId, setCheckBusyId] = useState('')
+  const [removeBusyId, setRemoveBusyId] = useState('')
+  // 两步确认移除：armed 的 id（4 秒不确认自动解除）
+  const [removeArm, setRemoveArm] = useState('')
+  // 测活失败过的 peer id → 红灯（lastOkAt 变新鲜后绿灯优先）
+  const [checkFail, setCheckFail] = useState<Record<string, boolean>>({})
+  // 电脑互联区块的行内提示（成功/失败），风格对齐 tunnelMsg
+  const [peerMsg, setPeerMsg] = useState<{ text: string; bad: boolean } | null>(null)
+  // 远程桌面：主机 VNC（5900）探测结果——probe 探测中 / open / closed
+  const [vncStatus, setVncStatus] = useState<'probe' | 'open' | 'closed'>('probe')
+
   const inElectron = useMemo(() => /Electron\/\d+/.test(typeof navigator !== 'undefined' ? navigator.userAgent : ''), [])
   const installCmd = useMemo(() => cloudflaredInstallCmd(), [])
 
@@ -165,10 +248,13 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
   }, [])
 
   const load = useCallback(async () => {
-    const [infoR, tunnelR, histR] = await Promise.allSettled([
+    const [infoR, tunnelR, histR, discR, peersR, vncR] = await Promise.allSettled([
       requestJson<DevicesInfo>('/api/devices/info', { timeoutMs: 8000 }),
       requestJson<TunnelStatus>('/api/devices/tunnel/status', { timeoutMs: 8000 }),
       requestJson<HistoryResp>('/api/devices/history', { timeoutMs: 8000 }),
+      requestJson<DiscoverResp>('/api/devices/discover', { timeoutMs: 8000 }),
+      requestJson<PeersResp>('/api/devices/peers', { timeoutMs: 8000 }),
+      requestJson<{ open: boolean }>('/api/devices/vnc/status', { timeoutMs: 8000 }),
     ])
     if (infoR.status === 'fulfilled') {
       setInfo(infoR.value)
@@ -186,6 +272,11 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
         return tb - ta
       }))
     }
+    // 电脑互联：失败一律静默（后端 devicesHub 未就绪时保持现状，不打断其余区块）
+    if (discR.status === 'fulfilled') setDiscover(listOf<DiscoverItem>(discR.value))
+    if (peersR.status === 'fulfilled') setPeers(listOf<PeerItem>(peersR.value))
+    // 远程桌面：VNC 探测同样静默容错
+    if (vncR.status === 'fulfilled') setVncStatus(vncR.value?.open ? 'open' : 'closed')
     setLoading(false)
   }, [])
 
@@ -275,6 +366,133 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
     }
   }
 
+  /* ─── 电脑互联操作 ─── */
+
+  // 展开某台发现设备的配对码表单（再点同一台收起；换目标清空输入）
+  const togglePairTarget = (it: DiscoverItem) => {
+    setPeerMsg(null)
+    setPairTarget((cur) => (cur && sameTarget(cur, it) ? null : it))
+    setPairInput('')
+  }
+
+  // 代配对：本机 serve 向对方机器发起 pair（页面绝不直连对方，跨源会被对方门卫拒）
+  const proxyPair = async () => {
+    const target = pairTarget
+    if (!target || proxyBusy) return
+    setProxyBusy(true)
+    setPeerMsg(null)
+    try {
+      const body: Record<string, unknown> = { host: target.host, port: target.port, code: pairInput.trim() }
+      if (target.name) body.name = target.name
+      const d = await post<PeerActionResp>('/api/devices/peers/proxy-pair', body, { timeoutMs: 30000 })
+      if (d && d.success === false) {
+        setPeerMsg({ text: d.error || t('配对失败：请核对方面板上的配对码后重试', 'Pairing failed — double-check the code on the other computer and retry'), bad: true })
+      } else {
+        const who = d?.name || target.name || `${target.host}:${target.port}`
+        setPairTarget(null)
+        setPairInput('')
+        setPeerMsg({ text: t(`已接入 ${who}，已加入下方互联清单`, `Paired with ${who} — added to the list below`), bad: false })
+        load()
+      }
+    } catch (e) {
+      setPeerMsg({ text: String((e as Error)?.message || e), bad: true })
+    } finally {
+      setProxyBusy(false)
+    }
+  }
+
+  // 手工添加（高级）：已拿到对方 token 但没走 proxy-pair 的场景
+  const manualOk = manual.host.trim() !== '' && manual.port.trim() !== '' && manual.token.trim() !== ''
+  const addManual = async () => {
+    if (!manualOk || manualBusy) return
+    setManualBusy(true)
+    setPeerMsg(null)
+    try {
+      const d = await post<PeerActionResp>('/api/devices/peers', {
+        name: manual.name.trim(),
+        host: manual.host.trim(),
+        port: Number(manual.port),
+        token: manual.token.trim(),
+      }, { timeoutMs: 15000 })
+      if (d && d.success === false) {
+        setPeerMsg({ text: d.error || t('添加失败', 'Failed to add'), bad: true })
+      } else {
+        setManual({ name: '', host: '', port: '', token: '' })
+        setManualOpen(false)
+        setPeerMsg({ text: t('已添加互联电脑', 'Peer computer added'), bad: false })
+        load()
+      }
+    } catch (e) {
+      setPeerMsg({ text: String((e as Error)?.message || e), bad: true })
+    } finally {
+      setManualBusy(false)
+    }
+  }
+
+  // 测活：结果只反映到状态灯（红/绿），不弹提示
+  const checkPeer = async (p: PeerItem) => {
+    if (!p.id || checkBusyId) return
+    setCheckBusyId(p.id)
+    try {
+      const d = await post<PeerCheckResp>(`/api/devices/peers/${encodeURIComponent(p.id)}/check`, {}, { timeoutMs: 15000 })
+      if (d?.online === true) {
+        setCheckFail((m) => {
+          if (!m[p.id]) return m
+          const n = { ...m }
+          delete n[p.id]
+          return n
+        })
+        // 本地立即亮灯（把 lastOkAt 抬到现在），下轮轮询会再以服务端为准校正
+        setPeers((list) => list.map((x) => (x.id === p.id ? { ...x, lastOkAt: new Date().toISOString(), online: true } : x)))
+      } else {
+        setCheckFail((m) => (m[p.id] ? m : { ...m, [p.id]: true }))
+      }
+    } catch {
+      setCheckFail((m) => (m[p.id] ? m : { ...m, [p.id]: true }))
+    } finally {
+      setCheckBusyId('')
+    }
+  }
+
+  // 两步确认移除：第一次点武装，4 秒内再点才真正 DELETE
+  const armRemove = (id: string) => {
+    setPeerMsg(null)
+    setRemoveArm(id)
+    setTimeout(() => setRemoveArm((cur) => (cur === id ? '' : cur)), 4000)
+  }
+  const removePeer = async (p: PeerItem) => {
+    if (!p.id || removeBusyId) return
+    setRemoveBusyId(p.id)
+    setPeerMsg(null)
+    try {
+      await del(`/api/devices/peers/${encodeURIComponent(p.id)}`)
+      setPeers((list) => list.filter((x) => x.id !== p.id))
+      setCheckFail((m) => {
+        if (!m[p.id]) return m
+        const n = { ...m }
+        delete n[p.id]
+        return n
+      })
+      setRemoveArm('')
+      const who = p.name || `${p.host}:${p.port}`
+      setPeerMsg({ text: t(`已移除 ${who}`, `Removed ${who}`), bad: false })
+    } catch (e) {
+      setPeerMsg({ text: String((e as Error)?.message || e), bad: true })
+    } finally {
+      setRemoveBusyId('')
+    }
+  }
+
+  /** 状态灯口径：绿 = lastOkAt 5 分钟内（或后端明确 online）；红 = 测活失败且无近期 OK；灰 = 未知 */
+  const peerDot = (p: PeerItem): { color: string; label: string } => {
+    const ts = normTs(p.lastOkAt)
+    const fresh = ts > 0 && now - ts < 5 * 60 * 1000
+    if (fresh) return { color: '#22c55e', label: t('在线', 'Online') }
+    if (checkFail[p.id]) return { color: c.toolErr, label: t('测活失败', 'Check failed') }
+    if (p.online === true) return { color: '#22c55e', label: t('在线', 'Online') }
+    return { color: c.textMuted, label: t('未知', 'Unknown') }
+  }
+
   /* ─── 派生状态 ─── */
 
   const tInstalled = tunnel?.installed ?? info?.tunnel?.installed ?? null
@@ -289,6 +507,22 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
     const raw = Array.isArray(lt) ? lt.join('\n') : String(lt || '')
     return raw.split('\n').filter((l) => l.trim() !== '').slice(-30)
   }, [tunnel?.logTail])
+
+  // 本网发现：滤掉已进互联清单的（host:port 相同 → 「移入下方清单」）与重复广播项
+  const shownDiscover = useMemo(() => {
+    const peerKeys = new Set(peers.map((p) => `${String(p.host || '').toLowerCase()}:${Number(p.port)}`))
+    const seen = new Set<string>()
+    const out: DiscoverItem[] = []
+    for (const it of discover) {
+      if (!it || !it.host) continue
+      const key = `${String(it.host).toLowerCase()}:${Number(it.port)}`
+      if (peerKeys.has(key) || seen.has(key)) continue
+      seen.add(key)
+      out.push(it)
+    }
+    return out
+  }, [discover, peers])
+  const onlineCount = peers.filter((p) => peerDot(p).color === '#22c55e').length
 
   const copy = async (text: string, id: string) => {
     try {
@@ -307,6 +541,18 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
       style={opts.danger
         ? { color: c.toolErr, background: `${c.toolErr}15` }
         : { color: c.textSecondary, border: `1px solid ${c.borderLight}` }}>
+      {label}
+    </button>
+  )
+
+  // 电脑互联的主操作按钮（接入 / 添加），同尺寸、accent 底色
+  const accentBtn = (label: string, onClick: () => void, opts: { disabled?: boolean; title?: string } = {}) => (
+    <button
+      onClick={onClick}
+      disabled={!!opts.disabled}
+      title={opts.title}
+      className="px-2.5 py-1 rounded-lg text-[11px] transition-opacity disabled:opacity-40 shrink-0"
+      style={{ background: c.accent, color: c.accentText }}>
       {label}
     </button>
   )
@@ -605,6 +851,245 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
             {t('记录来自本机 serve 的接入日志；手机配对一次即可长期使用，配对码过期不影响已配对设备。', 'Records come from the local serve log. A paired phone keeps working even after the one-time code expires.')}
           </div>
         </div>
+
+        {/* ── 区块四：电脑互联（电脑 ↔ 电脑对等） ── */}
+        <div className="rounded-xl px-4 py-3 space-y-3" style={{ border: `1px solid ${c.border}`, background: c.bgInput }}>
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-[12px] font-semibold" style={{ color: c.textHead }}>{t('电脑互联', 'Peer computers')}</span>
+            <span className="text-[10.5px]" style={{ color: c.textTertiary }}>
+              {t('电脑 ↔ 电脑互为对等：互相发现、互相接入，打开即对方完整工作台', 'Peer with other desktops: discover each other, pair, and open their full workspace directly')}
+            </span>
+            <span className="flex-1" />
+            {peers.length > 0 && (
+              <span className="flex items-center gap-1.5 text-[10.5px]" style={{ color: c.textTertiary }}>
+                <StatusDot color={onlineCount > 0 ? '#22c55e' : c.textMuted} />
+                {t(`${onlineCount}/${peers.length} 在线`, `${onlineCount}/${peers.length} online`)}
+              </span>
+            )}
+          </div>
+
+          {/* 行内提示：proxy-pair / 手工添加 / 移除的结果（对齐 tunnelMsg 风格） */}
+          {peerMsg && (
+            <div
+              className="px-3 py-2 rounded-lg text-[11px]"
+              style={peerMsg.bad
+                ? { color: c.toolErr, background: `${c.toolErr}10`, border: `1px solid ${c.toolErr}33` }
+                : { color: c.textSecondary, background: c.surfaceCard, border: `1px solid ${c.borderLight}` }}>
+              {peerMsg.text}
+            </div>
+          )}
+
+          {/* 整体空态：没有互联电脑、同网也没发现别的巨天 */}
+          {peers.length === 0 && shownDiscover.length === 0 ? (
+            <div className="text-center py-5 px-6">
+              <div className="text-[11.5px] leading-relaxed max-w-[400px] mx-auto" style={{ color: c.textTertiary }}>
+                {t('与同网段/互联清单里的电脑互为对等：互相发现、互相接入，打开即对方完整工作台。', 'Peer with computers on this network or in your peer list: discover each other, pair, and open the full workspace directly.')}
+              </div>
+              <div className="text-[10.5px] mt-1.5 max-w-[400px] mx-auto" style={{ color: c.textMuted }}>
+                {t('同网段其他电脑需安装并运行巨天 agent，面板开启后自动出现在这里。', 'Other computers need the Jutian agent installed and running; they appear here automatically once their panel is on.')}
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* 4.1 本网发现 */}
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-semibold" style={{ color: c.textSecondary }}>{t('本网发现', 'Discovered on this network')}</span>
+                  <span className="flex-1" />
+                  {discover.length > 0 && (
+                    <span className="text-[10px]" style={{ color: c.textMuted }}>
+                      {t(`发现 ${shownDiscover.length} 台`, `${shownDiscover.length} found`)}
+                    </span>
+                  )}
+                </div>
+                {shownDiscover.length === 0 ? (
+                  <div className="text-[10.5px] py-1" style={{ color: c.textMuted }}>
+                    {t('同网段其他电脑需安装并运行巨天 agent，面板开启后自动出现在这里。', 'Other computers need the Jutian agent installed and running; they appear here automatically once their panel is on.')}
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    {shownDiscover.map((it) => {
+                      const ver = it.ver ? (String(it.ver).startsWith('v') ? String(it.ver) : `v${it.ver}`) : ''
+                      const seenTs = normTs(it.lastSeen)
+                      const seenText = seenTs > 0 ? relativeShort(new Date(seenTs)) : ''
+                      const expanded = !!pairTarget && sameTarget(pairTarget, it)
+                      return (
+                        <div key={`${it.host}:${it.port}`} className="rounded-lg px-2.5 py-2 space-y-1.5" style={{ background: c.surfaceCard }}>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-[11.5px] font-medium" style={{ color: c.text }}>{it.name || t('未命名巨天', 'Unnamed Jutian')}</span>
+                            <span className="font-mono text-[10.5px]" style={{ color: c.textTertiary }}>{it.host}:{it.port}</span>
+                            {ver && (
+                              <span className="px-1.5 rounded-md text-[9.5px] font-mono" style={{ background: c.surfaceHover, color: c.textTertiary }}>{ver}</span>
+                            )}
+                            <span className="flex-1" />
+                            {seenText && <span className="text-[10px]" style={{ color: c.textMuted }}>{t(`见于 ${seenText}`, `seen ${seenText}`)}</span>}
+                            {secBtn(expanded ? t('收起', 'Collapse') : t('接入此设备', 'Pair this device'), () => togglePairTarget(it))}
+                          </div>
+                          {expanded && (
+                            <div className="rounded-lg px-2.5 py-2 space-y-2" style={{ background: c.bgInput, border: `1px solid ${c.borderLight}` }}>
+                              <div className="text-[10.5px] leading-relaxed" style={{ color: c.textTertiary }}>
+                                {t('在对方电脑的「多设备」面板生成配对码，30 秒内输入', 'Generate a pair code in the other computer\'s Devices panel, then enter it within 30 seconds')}
+                              </div>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <input
+                                  value={pairInput}
+                                  onChange={(e) => setPairInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                                  onKeyDown={(e) => { if (e.key === 'Enter' && pairInput.length === 6 && !proxyBusy) { e.preventDefault(); proxyPair() } }}
+                                  inputMode="numeric"
+                                  autoComplete="one-time-code"
+                                  autoFocus
+                                  placeholder={t('对方 6 位配对码', 'Their 6-digit code')}
+                                  className="w-[150px] px-2.5 py-1.5 rounded-lg text-center font-mono tracking-[0.3em] text-[14px] outline-none"
+                                  style={{ background: c.surfaceInput, border: `1px solid ${c.borderLight}`, color: c.textHead }} />
+                                {accentBtn(
+                                  proxyBusy ? t('接入中…', 'Pairing…') : t('接入', 'Pair'),
+                                  () => proxyPair(),
+                                  { disabled: proxyBusy || pairInput.length !== 6, title: t('由本机 serve 向对方发起配对，本页不直连对方机器', 'The local serve pairs with the peer on our behalf; this page never connects to it directly') },
+                                )}
+                                {secBtn(t('取消', 'Cancel'), () => { setPairTarget(null); setPairInput('') })}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* 4.2 互联设备清单 */}
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-semibold" style={{ color: c.textSecondary }}>{t('互联设备', 'Paired computers')}</span>
+                  <span className="flex-1" />
+                  {peers.length > 0 && (
+                    <span className="text-[10px]" style={{ color: c.textMuted }}>{t(`${peers.length} 台`, `${peers.length} computers`)}</span>
+                  )}
+                </div>
+                {peers.length === 0 ? (
+                  <div className="text-[10.5px] py-1" style={{ color: c.textMuted }}>
+                    {t('还没有互联电脑：用上面的「本网发现」输码接入，或下方手工添加。', 'No peer computers yet: pair via discovery above, or add one manually below.')}
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    {peers.map((p) => {
+                      const dot = peerDot(p)
+                      const addedTs = normTs(p.addedAt)
+                      const addedText = addedTs > 0 ? relativeShort(new Date(addedTs)) : ''
+                      return (
+                        <div key={p.id || `${p.host}:${p.port}`} className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg flex-wrap" style={{ background: c.surfaceCard }}>
+                          <span title={dot.label}><StatusDot color={dot.color} /></span>
+                          <span className="text-[11.5px] font-medium" style={{ color: c.text }}>{p.name || `${p.host}:${p.port}`}</span>
+                          <span className="font-mono text-[10.5px]" style={{ color: c.textTertiary }}>{p.host}:{p.port}</span>
+                          <span className="text-[10px]" style={{ color: dot.color === c.textMuted ? c.textTertiary : dot.color }}>{dot.label}</span>
+                          <span className="flex-1" />
+                          {addedText && <span className="text-[10px]" style={{ color: c.textMuted }}>{t(`添加于 ${addedText}`, `added ${addedText}`)}</span>}
+                          {secBtn(
+                            t('打开工作台', 'Open workspace'),
+                            () => window.open(peerUrl(p.host, p.port), '_blank', 'noopener'),
+                            { title: t('新窗口打开对方完整工作台；对方浏览器未配对时会先进对方配对页', 'Opens the peer\'s full workspace in a new window; unpaired browsers land on its pair gate first') },
+                          )}
+                          {secBtn(checkBusyId === p.id ? t('测活中…', 'Checking…') : t('测活', 'Check'), () => checkPeer(p), { disabled: checkBusyId !== '' })}
+                          {removeArm === p.id
+                            ? secBtn(
+                              removeBusyId === p.id ? t('移除中…', 'Removing…') : t('确认移除', 'Confirm'),
+                              () => removePeer(p),
+                              { danger: true, disabled: removeBusyId !== '', title: t('再点一次确认移除', 'Click again to confirm removal') },
+                            )
+                            : secBtn(t('移除', 'Remove'), () => armRemove(p.id), { danger: true, title: t('移除后需重新配对才能再次接入', 'After removal, pair again to reconnect') })}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+                {peers.length > 0 && (
+                  <div className="text-[10px] pt-0.5" style={{ color: c.textMuted }}>
+                    {t('「打开工作台」直达对方完整界面；对方浏览器未配对时会先进对方配对页——在对方面板生成码输码即可。', '"Open workspace" goes straight to the peer\'s full UI; unpaired browsers land on its pair gate — just enter a code generated in the peer\'s panel.')}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          {/* 4.3 手工添加（高级，折叠） */}
+          <div className="rounded-lg" style={{ border: `1px solid ${c.borderLight}`, background: c.surfaceCard }}>
+            <button
+              onClick={() => setManualOpen((v) => !v)}
+              className="w-full px-3 py-2 flex items-center gap-1.5 text-[11px]"
+              style={{ color: c.textTertiary }}>
+              <svg className={`w-3 h-3 transition-transform ${manualOpen ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+              </svg>
+              {t('手工添加（高级）', 'Manual add (advanced)')}
+              <span className="flex-1" />
+              <span className="text-[10px]" style={{ color: c.textMuted }}>{manualOpen ? t('收起', 'Collapse') : t('展开', 'Expand')}</span>
+            </button>
+            {manualOpen && (
+              <div className="px-3 pb-3 space-y-2">
+                <div className="text-[10.5px] leading-relaxed" style={{ color: c.textTertiary }}>
+                  {t('适合已直接拿到对方配对 token 的场景；一般用上面的「本网发现」输码接入即可。', 'For when you already hold the peer\'s pair token; discovery above with a pair code is the usual path.')}
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <input
+                    value={manual.name}
+                    onChange={(e) => setManual((m) => ({ ...m, name: e.target.value }))}
+                    placeholder={t('备注名（可选）', 'Label (optional)')}
+                    className="px-2.5 py-1.5 rounded-lg text-[11.5px] outline-none"
+                    style={{ width: 140, background: c.surfaceInput, border: `1px solid ${c.borderLight}`, color: c.text }} />
+                  <input
+                    value={manual.host}
+                    onChange={(e) => setManual((m) => ({ ...m, host: e.target.value }))}
+                    placeholder={t('主机 IP / 域名', 'Host IP / domain')}
+                    className="px-2.5 py-1.5 rounded-lg text-[11.5px] outline-none font-mono"
+                    style={{ width: 170, background: c.surfaceInput, border: `1px solid ${c.borderLight}`, color: c.text }} />
+                  <input
+                    value={manual.port}
+                    onChange={(e) => setManual((m) => ({ ...m, port: e.target.value.replace(/[^\d]/g, '').slice(0, 5) }))}
+                    inputMode="numeric"
+                    placeholder={t('端口', 'Port')}
+                    className="px-2.5 py-1.5 rounded-lg text-[11.5px] outline-none font-mono"
+                    style={{ width: 90, background: c.surfaceInput, border: `1px solid ${c.borderLight}`, color: c.text }} />
+                  <input
+                    type="password"
+                    value={manual.token}
+                    onChange={(e) => setManual((m) => ({ ...m, token: e.target.value }))}
+                    placeholder={t('对方配对 token', 'Peer pair token')}
+                    className="px-2.5 py-1.5 rounded-lg text-[11.5px] outline-none font-mono"
+                    style={{ width: 220, background: c.surfaceInput, border: `1px solid ${c.borderLight}`, color: c.text }} />
+                  {accentBtn(
+                    manualBusy ? t('添加中…', 'Adding…') : t('添加', 'Add'),
+                    () => addManual(),
+                    { disabled: manualBusy || !manualOk, title: t('主机、端口、token 均必填', 'Host, port and token are all required') },
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* 远程桌面（v18.9.0）：noVNC over 云隧道/局域网，浏览器上直接操控本机 */}
+      <div className="px-5 py-4 border-b" style={{ borderColor: c.borderLight }}>
+        <div className="flex items-center gap-2 mb-2">
+          <span className="text-[13px] font-medium" style={{ color: c.text }}>{t('远程桌面', 'Remote Desktop')}</span>
+          {vncStatus === 'open' && (
+            <span className="text-[10.5px] px-2 py-0.5 rounded-full" style={{ background: 'rgba(52,199,89,.14)', color: '#34c759' }}>{t('VNC 已就绪', 'VNC ready')}</span>
+          )}
+          <span className="flex-1" />
+          {accentBtn(t('打开远程桌面', 'Open Remote Desktop'), () => {
+            const w = window.open(location.origin + location.pathname + '#/remote-desk', '_blank')
+            w?.focus()
+          }, { disabled: false, title: t('在新标签页打开 noVNC 客户端', 'Open the noVNC client in a new tab') })}
+        </div>
+        <div className="text-[11px] leading-relaxed" style={{ color: c.textMuted }}>
+          {vncStatus === 'open' ? (
+            t('检测到主机 VNC 服务（5900）在线。通过局域网或云隧道均可连接——远程浏览器打开同一地址，输入主机屏幕共享密码即可操作这台电脑。', 'Host VNC service (5900) detected. Works over LAN or cloud tunnel — open the same address from any browser and enter the host screen-sharing password.')
+          ) : vncStatus === 'closed' ? (
+            t('未检测到主机 VNC 服务（5900 端口）。macOS：系统设置 → 通用 → 共享 → 屏幕共享（开启后此处变绿）；Windows：安装 TigerVNC Server。', 'No host VNC service on port 5900. macOS: System Settings → General → Sharing → Screen Sharing (turn it on and this turns green). Windows: install TigerVNC Server.')
+          ) : (
+            t('正在探测主机 VNC 服务（5900 端口）…', 'Probing host VNC service (port 5900)…')
+          )}
+        </div>
       </div>
 
       {/* 底注 */}
@@ -612,6 +1097,10 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
         {t(
           '配对码只在本机生成、约两分钟自动轮换（过期自动刷新）；手机端拿到的 token 存在本机浏览器里，不会上传到任何服务器。',
           'Pair codes are generated locally and rotate every ~2 minutes (auto-renewed). The phone keeps its token in its own browser storage — nothing is uploaded.',
+        )}
+        {t(
+          '互联电脑（电脑 ↔ 电脑）的 token 只保存在本机 serve，接口不回传、页面不展示。',
+          'Peer-computer tokens live only in the local serve — never returned by the API or shown in this page.',
         )}
       </div>
     </div>
