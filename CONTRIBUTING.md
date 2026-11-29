@@ -15,24 +15,33 @@
 | 命令 | 作用 |
 |---|---|
 | `npm run dev` | 后端 + 前端热更新同时启动 |
+| `npm run fast` | 快门禁:按 git diff 只查改动文件的 lint + 关联测试 + verify(3-15 秒) |
 | `npm run lint` | ESLint 检查(提交前必须零 error) |
 | `npm run check` | TypeScript 全量类型检查 |
 | `npm run verify` | 契约校验(工具 schema / 约束知识库 / 免 key 常量 / 合规条款) |
 | `npm test` | 单元与安全回归测试(vitest) |
 | `npm run test:watch` | 测试监视模式 |
+| `npm run check:full` | 全量门禁(tsc+lint+全量测试+build:server+verify,发版前跑) |
 | `npm run build` | 构建后端(serve.cjs)+ 前端(dist/) |
 | `npm run electron:build` | 打包 macOS dmg + zip |
 | `npm run electron:build:win` | 打包 Windows 安装器 |
 
 ## 测试
 
-测试在 `tests/`，用 vitest。提交前请跑一遍：
+测试在 `tests/`，用 vitest。日常开发跑快门禁即可：
 
 ```bash
-npm run check && npm run lint && npm test && npm run build
+npm run fast   # 按 git diff 只验改动文件+关联测试+契约，3-15 秒
 ```
 
-四道门禁都必须通过。CI 会在 PR 上自动跑同样的命令。
+发版前跑全量（CI 会在 push main/tag 时自动跑同一套）：
+
+```bash
+npm run check:full   # tsc + lint + 全量测试 + build:server + verify
+```
+
+PR 上自动跑快门禁（pr-fast.yml），push main/tag 跑全量（ci.yml）——分层设计，
+测试能力不减（1600+ 用例全保留），只是把检查放到合适的时机。
 
 **两类测试的写法**
 
