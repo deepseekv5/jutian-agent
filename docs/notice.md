@@ -4,6 +4,8 @@
 
 # 巨天 Agent 版本更新要点
 
+* **v18.9.8**：修复 Mac 应用内自更新发现清单缺失——v18.9.7 换 macos-15-intel runner 后，`latest-mac.yml`（electron-updater 靠它发现新版本）不再自动进 Release，导致 Mac 用户「一键更新」失效。workflow 补显式复制该文件到产物清单；v18.9.7 Release 已按实际产物名回填 `latest-mac.yml`。应用内容无变化。
+
 * **v18.9.7**：修复 macOS Release CI——arm64 托管 runner（macos-latest / Apple Silicon）长期排队抢不到（"The job was not acquired by Runner of type hosted"，v18.9.6 连续两次 arm64 job 卡 15 分钟失败，x64 同工作流成功）。改用 macos-15-intel（稳定 Intel runner）交叉编译双架构：Xcode 原生支持双架构，@electron/rebuild -a arm64/-a x64 下载对应 Electron ABI 预编译包，verify-native.cjs 发布前自证各自架构。应用内容无变化。
 
 * **v18.9.6**：**Intel Mac / 低版本 macOS 兼容性大排查**。① **致命 bug：本地打包的 x64 包启动即崩**——`rebuild-for-electron.sh` 曾写死 `--arch=arm64`，在 Intel Mac 上打包时 better-sqlite3 被编成 arm64，x64 安装包架构不匹配。改为自动探测本机架构（uname 映射 x86_64→x64）、支持参数/`ELECTRON_BUILD_ARCH` 覆盖、Intel/Apple Silicon 双 Homebrew PATH、产出 `.node` 架构自检。② **patch 补丁包缺 `ws`**：VNC WebSocket 桥 require('ws') 但依赖登记清单漏了它，补丁后远程桌面挂掉——补进清单。③ **低版本 macOS 无 zsh**：shell 硬编码 zsh（10.15 前默认 bash 3.2）导致所有命令工具 ENOENT——改 zsh→bash→sh 探测降级。④ **旧系统原生 API**：vibrancy/trafficLightPosition 按 Darwin 版本门控（<19 降级普通窗口）；VNC kickstart 路径前置检查+老版本参数不支持时软降级（屏幕共享仍开，提示手动设 VNC 密码）。⑤ **Windows QQ 发文件**：硬编码 `/Users/zeroneil` 改为 USER_HOME（此前 Windows 上必然失败）。⑥ VNC setup 尊重 VNC_PORT；run.sh 加 Node 18+ 版本检查。全量门禁+1697 测试全绿。**注意**：Electron 33 本身要求 macOS 11+，10.14/10.15 无法启动（版本硬边界，未升级 Electron）；es2022 target 对老 Safari 远程桌面页有限制（noVNC 源码真实顶层 await，降级需改依赖，未动）。
