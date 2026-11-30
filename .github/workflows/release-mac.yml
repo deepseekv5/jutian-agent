@@ -1,8 +1,10 @@
 # macOS 构建（GitHub Actions）
 #
-# macos-latest 是 Apple Silicon（arm64）。x64 包在同一台 runner 上交叉
-# 编译：Xcode 原生支持双架构，better-sqlite3 也有 darwin-x64 的
-# Electron ABI 预编译包，@electron/rebuild -a x64 直接下载。
+# v18.9.7：runner 从 macos-latest（Apple Silicon，arm64）改为 macos-15-intel。
+# 原因：arm64 托管 runner 长期排队抢不到（"The job was not acquired by Runner
+# of type hosted"，v18.9.6 连续两次 arm64 job 15 分钟失败，x64 同工作流成功）。
+# Intel runner 交叉编译 arm64 完全可行：Xcode 支持双架构，@electron/rebuild
+# -a arm64/-a x64 直接下载对应 Electron ABI 预编译包，verify-native.cjs 自证架构。
 #
 # 两个架构用 matrix 并行跑，产物各自上传到同一 tag 的 Release。
 # 产物名统一改 ASCII（中文资产名会被编码层吃前缀，实测踩过）。
@@ -19,7 +21,7 @@ permissions:
 
 jobs:
   build-mac:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 40
     strategy:
       fail-fast: false
