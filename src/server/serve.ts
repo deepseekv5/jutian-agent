@@ -8218,8 +8218,54 @@ try {
     if (!__ok) { try { socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n"); } catch {} socket.destroy(); return; }
     wss.handleUpgrade(req, socket, head, (client) => {
       const tcp = NET_LIB.connect({ host: "127.0.0.1", port: VNC_PORT }, () => { /* VNC 就绪，开始桥接 */ });
-      client.on("message", (d) => { try { tcp.write(Buffer.from(d)) } catch {} });
-      tcp.on("data", (d) => { try { if (client.readyState === 1) client.send(d) } catch {} });
+      // v18.9.4：安全类型改写——macOS 屏幕共享提供 [30(ARD),33,36,2(VNCAuth),35]，
+      // noVNC 按服务端顺序选第一个支持的=30(ARD)，而 ARD 认证依赖 crypto.subtle
+      // （仅安全上下文/TLS 可用）——局域网 http 下「密码正确也过不了」的根因。
+      // 这里在桥接层把类型列表过滤成只留 2(VNCAuth)，noVNC 即可用 VNCAuth 密码
+      // （就是一键配置时 kickstart -vncpw 设的 legacy VNC 密码）完成认证。
+      // 状态：0=等服务端版本串 1=等类型列表 2=已改写透传
+      let vncHs = 0
+      let verBuf = Buffer.alloc(0)
+      client.on("message", (d: Buffer) => {
+        try {
+          const b = Buffer.isBuffer(d) ? d : Buffer.from(String(d))
+          // 客户端请求类型列表（1 字节 0x01）→ 进入等待改写态
+          if (vncHs === 1 && b.length === 1 && b[0] === 1) { /* 保持 1，下一次 tcp 数据即类型列表 */ }
+          tcp.write(b)
+        } catch {}
+      })
+      tcp.on("data", (d: Buffer) => {
+        try {
+          if (client.readyState !== 1) return
+          if (vncHs < 2) {
+            const merged = verBuf.length ? Buffer.concat([verBuf, d]) : d
+            if (vncHs === 0) {
+              const nl = merged.indexOf(10)
+              if (nl < 0) { verBuf = merged; return } // 版本串未收全，攒着
+              verBuf = Buffer.alloc(0)
+              vncHs = 1
+              const ver = merged.slice(0, nl + 1)
+              const rest = merged.slice(nl + 1)
+              client.send(ver)
+              if (!rest.length) return
+              d = rest
+            }
+            if (vncHs === 1 && d.length >= 2 && d[0] <= 8 && d[0] !== 0x52) {
+              // 类型列表：[count][types...]——只保留 VNCAuth(2)
+              const types = [...d.slice(1, 1 + d[0])]
+              if (types.includes(2)) {
+                client.send(Buffer.from([1, 2]))
+              } else {
+                client.send(d) // 服务端不支持 VNCAuth，原样透传（让 noVNC 如实报错）
+              }
+              vncHs = 2
+              return
+            }
+            vncHs = 2 // 非预期报文，透传
+          }
+          client.send(d)
+        } catch {}
+      })
       const bye = () => { try { client.close() } catch {} try { tcp.destroy() } catch {} };
       client.on("close", bye); client.on("error", bye);
       tcp.on("close", bye); tcp.on("error", bye);

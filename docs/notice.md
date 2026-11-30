@@ -4,6 +4,8 @@
 
 # 巨天 Agent 版本更新要点
 
+* **v18.9.4**：**修复「VNC 密码正确仍连不上」——ARD 认证与 http 安全上下文冲突**。根因：macOS 屏幕共享提供的安全类型列表为 `[30(ARD),33,36,2(VNCAuth),35]`，noVNC 按服务端偏好选第一个支持的 = **ARD(type 30)**，而 ARD 认证依赖 `crypto.subtle`（浏览器仅在 HTTPS/localhost 安全上下文提供）——局域网 http 访问时缺失，于是「密码正确也过不了」，控制台伴随 `noVNC requires a secure context (TLS)` 警告。修复：VNC WebSocket 桥在 RFB 握手阶段**改写服务端安全类型列表为只留 VNCAuth(2)**——noVNC 改用 VNCAuth（即一键配置时 kickstart `-vncpw` 设置的 legacy VNC 密码），不再需要 crypto.subtle；不支持 VNCAuth 的服务端则原样透传如实报错。实测：服务端原始列表 `[30,33,36,2,35]` 经桥接后客户端收到 `[1,2]`，密码认证链路打通。1697 测试 + 快门禁全绿。
+
 * **v18.9.3**：**修复「密码正确仍连不上远程桌面」——配对页优先级问题**。v18.9.2 虽让无 token 的远程浏览器自动进配对态，但 App 顶层渲染时 `fullPage === 'remote-desk'` 优先级**高于** `pairMode`——手机打开 `#/remote-desk` 仍然直接渲染 RemoteDesk，配对页永远不出现，于是整屏 401（settings/vnc status）+ noVNC 盲连两次 + 1006。本轮把**配对态提到最高优先级**：无 token 打开任何链接先出配对页（截图验证 6 位码输入/目标地址齐全），配对成功再按 next 跳回原目标（无显式 next 时从当前 hash 自动推断 remote-desk/terminal）；RemoteDesk 预检改为「只有明确 open=true 才连 WS」——401/预检异常一律不盲连（杜绝重复构造 noVNC）。Puppeteer 模拟无 token 手机打开 #/remote-desk 实测：渲染配对页 ✓。1697 测试 + 快门禁全绿。
 
 * **v18.9.2**：**远程桌面真机联调修复——四条链路问题全修**。① 手机端 `manifest.webmanifest`/favicon 404：门卫静态白名单此前只放行 /assets/ 与 index.html，根级带扩展名的文件（manifest/favicon）全部漏网——局域网与隧道两处白名单补上（实测无 token 200）。② **远程桌面未配对时不再盲连**：`#/remote-desk` 先探测 `vnc/status` 三态分流——未配对 → 显示「前往配对」按钮（配对完成后自动跳回远程桌面，PairGate 新增 next 跳回参数）；VNC 未开 → 明确引导（macOS 一键配置/手动开关路径）；就绪才连 WebSocket——不再出现无差别的「Connection closed (1006)」。③ **无 token 的远程浏览器打开任意链接自动进配对页**（此前只有带 pair 参数的链接才触发），配对一次全功能畅通。④ 桌面 Electron 窗口自己打开远程桌面：WS upgrade 放行回环 + Electron UA（webRequest 注入对 upgrade 不总生效的兜底，同 App 门卫保底语义）。五项门卫矩阵实测：manifest 200、status 401/200 分流、WS Electron upgrade 101、无 token WS 401。1697 测试 + e2e 全绿。
