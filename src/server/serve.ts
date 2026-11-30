@@ -425,8 +425,27 @@ var IS_WIN = process.platform === "win32";
 // 安卓判定（v13.8.1）：linux 内核 + /system/bin 是 Android 特征。
 // 安卓没有 zsh/bash（本地版 APK 里也没有 Termux），只有系统 toybox sh。
 var IS_ANDROID = process.platform === "linux" && (function () { try { return fs.existsSync("/system/bin/sh"); } catch { return false; } })();
-// 各平台执行命令的 shell：安卓 sh（toybox）、mac/linux zsh、win powershell
-var SHELL_BIN = IS_ANDROID ? "sh" : (IS_WIN ? "powershell.exe" : "zsh");
+// 各平台执行命令的 shell：安卓 sh（toybox）、mac/linux zsh→bash→sh 探测降级、
+// win powershell。v18.9.6：此前硬编码 zsh——macOS Catalina(10.15) 之前默认
+// shell 是 bash 3.2，老 Intel Mac 上若没装 zsh，所有命令工具直接 spawn ENOENT。
+// 用 which 探测真实存在的 shell，逐个降级，保证低版本系统可用。
+function pickShell(): string {
+  if (IS_WIN) return "powershell.exe"
+  if (IS_ANDROID) return "sh"
+  const candidates = ["zsh", "bash", "sh"]
+  for (const name of candidates) {
+    try {
+      // PATH 里逐个找；不用 execFile（避免在 shell 初始化阶段依赖 shell）
+      const paths = String(process.env.PATH || "").split(path.delimiter)
+      for (const dir of paths) {
+        const full = path.join(dir || ".", name)
+        if (fs.existsSync(full)) { try { fs.accessSync(full, fs.constants.X_OK); return full } catch {} }
+      }
+    } catch {}
+  }
+  return "sh" // 兜底：任何 POSIX 系统都有 sh
+}
+var SHELL_BIN = pickShell();
 function shellArgs(command) {
   if (IS_WIN) return ["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + command];
   return ["-c", command];
@@ -4895,7 +4914,10 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
         // 安全：仅允许发送用户目录 / tmp 内的文件。
         // 必须先 resolve 再判断，否则 /Users/x/../etc/passwd 这类带 .. 的路径能绕过前缀检查
         const realPath = path.resolve(filePath);
-        const home = process.env.HOME || "/Users/zeroneil";
+        // v18.9.6：此前硬编码开发机路径 "/Users/zeroneil"——Windows 上 HOME
+        // 通常未设置，导致 QQ 发文件门卫永远拒绝。改用已算好的 USER_HOME
+        // （HOME→USERPROFILE→os.homedir() 全平台口径）。
+        const home = USER_HOME;
         if (!ok(realPath) || !(realPath === home || realPath.startsWith(home + path.sep))) {
           return json(res, { error: "仅允许发送用户目录内的文件" }, 403);
         }
@@ -5755,6 +5777,15 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
         const vncPw = String(d.vncPassword || d.adminPassword || "");
         if (!adminPw) return json(res, { success: false, error: "缺少管理密码" }, 400);
         const KICKSTART = "/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart";
+        // v18.9.6：低版本/精简 macOS 可能没有 kickstart 工具——前置检查给明确
+        // 降级指引，而不是让 sudo 抛出不可读的「No such file」。
+        if (!fs.existsSync(KICKSTART)) {
+          return json(res, {
+            success: false,
+            error: "当前 macOS 缺少屏幕共享配置工具（kickstart），无法一键配置",
+            hint: "请手动开启：系统偏好设置 → 共享 → 屏幕共享（勾选后即可用管理密码作为 VNC 密码连接）。",
+          });
+        }
         const sudoRun = (args: string[], pw: string) => new Promise<{ code: number; err: string }>((resolve) => {
           const p = cp.spawn("sudo", ["-S", "-p", "", KICKSTART, ...args], { stdio: ["pipe", "pipe", "pipe"] });
           let err = "";
@@ -5766,21 +5797,33 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
         const step1 = await sudoRun(["-activate", "-configure", "-access", "-on", "-restart", "-agent", "-privs", "-all"], adminPw);
         if (step1.code !== 0) return json(res, { success: false, error: "开启屏幕共享失败：管理密码错误或权限被组策略限制", detail: step1.err.slice(0, 200) });
         const step2 = await sudoRun(["-configure", "-clientopts", "-setvnclegacy", "-vnclegacy", "yes", "-setvncpw", "-vncpw", vncPw], adminPw);
-        if (step2.code !== 0) return json(res, { success: false, error: "设置 VNC 密码失败", detail: step2.err.slice(0, 200) });
+        // v18.9.6：老版本 macOS 的 kickstart 可能不支持 -setvnclegacy/-vncpw——
+        // 屏幕共享已经开启（step1 成功）即为部分成功，软降级让用户在系统偏好设置
+        // 里手动设 VNC 密码，而不是把整个配置判失败。
+        const step2Warn = step2.code !== 0
+          ? "屏幕共享已开启，但 VNC 密码自动设置未成功（老版本 macOS 可能不支持该参数）。请在「系统偏好设置 → 共享 → 屏幕共享 → 计算机访问」中手动设置密码。"
+          : "";
         // 探测端口就绪（kickstart -restart 后代理需要几秒）
+        // v18.9.6：与 vnc/status、WS 桥口径一致——尊重 VNC_PORT 环境变量
         const NET_S = require("net");
+        const SETUP_VNC_PORT = parseInt(process.env.VNC_PORT || "5900", 10) || 5900;
         let __open = false;
         for (let i = 0; i < 10 && !__open; i++) {
           await new Promise((r) => setTimeout(r, 800));
           __open = await new Promise<boolean>((resolve) => {
-            const s = NET_S.connect({ host: "127.0.0.1", port: 5900 });
+            const s = NET_S.connect({ host: "127.0.0.1", port: SETUP_VNC_PORT });
             const done = (v: boolean) => { try { s.destroy() } catch {}; resolve(v); };
             s.setTimeout(800, () => done(false));
             s.once("connect", () => done(true));
             s.once("error", () => done(false));
           });
         }
-        return json(res, { success: __open, open: __open, error: __open ? undefined : "已执行配置但 5900 未在 8 秒内就绪（可稍后在面板重探）" });
+        return json(res, {
+          success: __open,
+          open: __open,
+          warning: step2Warn || undefined,
+          error: __open ? undefined : "已执行配置但 5900 未在 8 秒内就绪（可稍后在面板重探）",
+        });
       }
 
       // ─── 文件互传（v18.9.1）：设备 ⇄ 主机，收件箱落在 DATA_DIR/shared/ ───

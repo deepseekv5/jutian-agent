@@ -1162,8 +1162,12 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
                 if (!vncAdminPw || vncSetupBusy) return
                 setVncSetupBusy(true); setVncSetupMsg(null)
                 try {
-                  const r = await post<{ success?: boolean; open?: boolean; error?: string; hint?: string }>('/api/devices/vnc/setup', { adminPassword: vncAdminPw }, { timeoutMs: 60000 })
-                  if (r?.success) { setVncSetupMsg({ text: t('配置完成，VNC 已就绪', 'Setup done — VNC ready'), bad: false }); setVncStatus('open'); setVncAdminPw('') }
+                  const r = await post<{ success?: boolean; open?: boolean; error?: string; hint?: string; warning?: string }>('/api/devices/vnc/setup', { adminPassword: vncAdminPw }, { timeoutMs: 60000 })
+                  if (r?.success) {
+                    // v18.9.6：老版本 macOS 的软降级提示（屏幕共享已开但 VNC 密码需手动设）
+                    setVncSetupMsg({ text: r.warning || t('配置完成，VNC 已就绪', 'Setup done — VNC ready'), bad: false })
+                    setVncStatus('open'); setVncAdminPw('')
+                  }
                   else setVncSetupMsg({ text: String(r?.error || '配置失败') + (r?.hint ? '：' + r.hint : ''), bad: true })
                 } catch (e) { setVncSetupMsg({ text: String((e as Error)?.message || e), bad: true }) }
                 setVncSetupBusy(false)
