@@ -32,12 +32,17 @@ function readPairParams(): PairParams {
   }
   const hash = parse((location.hash || '').split('?')[1])
   const search = parse(location.search || '')
+  // v18.9.3：无显式 next 参数但当前 hash 是全屏页时自动推断——手机直接打开
+  // #/remote-desk/#/terminal 被 PairGate 接管后，配对成功要跳回原目标页。
+  const rawHash = (location.hash || '').split('?')[0]
+  const impliedNext = /^#\/(remote-desk|terminal)$/.test(rawHash) ? rawHash : ''
+  const explicit = search.next || hash.next || ''
   return {
     host: search.host || hash.host || '',
     port: search.port || hash.port || '',
     code: search.code || hash.code || '',
-    // v18.9.2：配对成功后的跳回目标（如 %23%2Fremote-desk）；只接受站内 hash 路由
-    next: (search.next || hash.next || '').startsWith('#/') ? (search.next || hash.next) : '',
+    // 只接受站内 hash 路由（#/...），防开放重定向
+    next: explicit.startsWith('#/') ? explicit : impliedNext,
   }
 }
 

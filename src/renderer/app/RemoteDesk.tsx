@@ -50,13 +50,21 @@ export default function RemoteDesk() {
     // 无差别的 1006。
     setState('connecting')
     void (async () => {
+      // v18.9.3：只有预检明确返回 open=true 才连 WS——401/异常一律不盲连
+      // （此前 catch 吞异常后无条件 doConnect，导致未配对时 noVNC 被构造两次 + 1006）
       try {
         const pr = await fetch(`/api/devices/vnc/status${qs()}`)
         if (pr.status === 401) { setState('unpaired'); setNotice(''); return }
+        if (!pr.ok) { setState('failed'); setNotice('预检失败：HTTP ' + pr.status); return }
         const d = await pr.json().catch(() => null)
         if (!d?.open) { setState('vnc-off'); setNotice(''); return }
-      } catch { /* 预检网络失败也继续尝试直连（同源下基本不会发生） */ }
-      doConnect()
+        doConnect()
+        return
+      } catch (e) {
+        setState('failed')
+        setNotice('预检异常：' + String((e as Error)?.message || e))
+        return
+      }
     })()
 
     function doConnect() {

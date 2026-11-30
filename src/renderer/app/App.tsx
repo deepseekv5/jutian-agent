@@ -1156,9 +1156,12 @@ export default function App() {
   return (
     <ErrorBoundary>
       <ThemeProvider>
-        {fullPage === 'remote-desk' ? <Suspense fallback={null}><RemoteDesk /></Suspense>
+        {/* v18.9.3：配对态优先于全屏页——手机无 token 打开 #/remote-desk/#/terminal 时
+            必须先配对，否则整屏 401 + noVNC 盲连。配对成功后 PairGate 按 next 跳回。 */}
+        {pairMode ? <PairGate />
+          : fullPage === 'remote-desk' ? <Suspense fallback={null}><RemoteDesk /></Suspense>
           : fullPage === 'terminal' ? <Suspense fallback={null}><TerminalPage /></Suspense>
-          : pairMode ? <PairGate /> : <MainApp />}
+          : <MainApp />}
         <ErrorToastHost />
       </ThemeProvider>
     </ErrorBoundary>
