@@ -122,6 +122,10 @@ async function main() {
   const RUNTIME_NODE_MODULES = [
     'bonjour-service', 'multicast-dns', 'dns-packet', 'thunky', 'fast-deep-equal',
     '@leichtgewicht/ip-codec',
+    // v18.9.6：VNC WS 桥（/api/devices/vnc）在 serve.cjs 里 require('ws')，
+    // 但 v18.8.1 登记清单时该模块只用于 Edge TTS（已被 bundle），不在清单里。
+    // 补丁包漏了 ws → Electron 里连远程桌面时 MODULE_NOT_FOUND → WS 桥挂掉。
+    'ws',
   ]
   for (const pkg of RUNTIME_NODE_MODULES) {
     copyDir(path.join(ROOT, 'node_modules', pkg), path.join(cur, 'node_modules', pkg))

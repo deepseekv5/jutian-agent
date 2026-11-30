@@ -227,6 +227,13 @@ function createWindow() {
     ? path.join(__dirname, iconFile)
     : path.join(process.resourcesPath, iconFile)
   const saved = loadWindowState()
+  // v18.9.6 低版本 macOS 兼容：Darwin 主版本号 < 19（macOS 10.14 及更早）上
+  // vibrancy:'sidebar' / visualEffectState / trafficLightPosition 是新版 API，
+  // 老 Intel Mac 上可能渲染异常或窗口空白——检测系统版本，老系统降级为普通窗口。
+  const macMajor = (() => {
+    try { return process.platform === 'darwin' ? parseInt(require('os').release().split('.')[0], 10) || 0 : 0 } catch { return 0 }
+  })()
+  const supportsNativeGlass = process.platform === 'darwin' && macMajor >= 19
   mainWindow = new BrowserWindow({
     width: saved?.width || 1200,
     height: saved?.height || 800,
@@ -241,11 +248,12 @@ function createWindow() {
     restorable: false,
     // 隐藏原生标题栏（保留 macOS 红绿灯），界面直通窗口顶部
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-    trafficLightPosition: process.platform === 'darwin' ? { x: 16, y: 15 } : undefined,
+    trafficLightPosition: supportsNativeGlass ? { x: 16, y: 15 } : undefined,
     // v16.6.0 原生液态玻璃：sidebar 材质（NSVisualEffectView；macOS 26 上即为系统级液态玻璃）。
     // 渲染层经 data-vibrancy 标记把侧栏/活动栏底色改半透明让材质透出，主区保持近实色保证可读。
-    vibrancy: process.platform === 'darwin' ? 'sidebar' : undefined,
-    visualEffectState: process.platform === 'darwin' ? 'followWindow' : undefined,
+    // 低版本 macOS 自动降级为普通窗口（见上方 supportsNativeGlass）。
+    vibrancy: supportsNativeGlass ? 'sidebar' : undefined,
+    visualEffectState: supportsNativeGlass ? 'followWindow' : undefined,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       nodeIntegration: false,
@@ -274,7 +282,7 @@ function createWindow() {
 
   // v16.6.0：标记 vibrancy 生效，渲染层据此把大面积容器底色改半透明让原生材质透出。
   // 必须挂 did-finish-load（页面从 loading.html 跳转到 3211 主页面，ready-to-show 时注入会随跳转丢失）
-  if (process.platform === 'darwin') {
+  if (supportsNativeGlass) {
     mainWindow.webContents.on('did-finish-load', () => {
       const url = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.getURL() : ''
       if (url.includes('3211') || url.startsWith('file://') && !url.includes('loading')) {
