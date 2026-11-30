@@ -12,7 +12,7 @@ import { useEffect, useRef, useState, useCallback } from 'react'
 import RFB from '@novnc/novnc'
 import { storedUiToken } from '../api'
 
-type ConnState = 'precheck' | 'unpaired' | 'vnc-off' | 'connecting' | 'connected' | 'disconnected' | 'failed'
+type ConnState = 'precheck' | 'unpaired' | 'vnc-off' | 'need-password' | 'connecting' | 'connected' | 'disconnected' | 'failed'
 
 export default function RemoteDesk() {
   const hostRef = useRef<HTMLDivElement | null>(null)
@@ -20,6 +20,8 @@ export default function RemoteDesk() {
   const [state, setState] = useState<ConnState>('precheck')
   const [scale, setScale] = useState(true)
   const [notice, setNotice] = useState('')
+  const [vncPassword, setVncPassword] = useState('')
+  const [pwdBusy, setPwdBusy] = useState(false)
 
   const wsUrl = (() => {
     const proto = location.protocol === 'https:' ? 'wss://' : 'ws://'
@@ -86,8 +88,10 @@ export default function RemoteDesk() {
         setNotice(reason)
       })
       rfb.addEventListener('credentialsrequired', () => {
-        const pass = window.prompt('请输入主机的 VNC 密码（macOS：系统设置 → 通用 → 共享 → 屏幕共享里设置的密码）')
-        if (pass) rfb.sendCredentials({ password: pass })
+        // v18.9.5：不用 window.prompt——手机浏览器多会屏蔽/弱化原生 prompt。
+        // 改应用内输入态（renderVncPassword 表单），桌面也可用。
+        setState('need-password')
+        setNotice('')
       })
       rfb.addEventListener('securityfailure', (e: any) => {
         setState('failed')
@@ -145,6 +149,37 @@ export default function RemoteDesk() {
                   {pairHref
                     ? <a href={pairHref}>{btn('前往配对', () => { location.href = pairHref }, true)}</a>
                     : <div className="text-[12px]" style={{ color: 'rgba(255,255,255,.6)' }}>请在桌面端「多设备互联」面板生成配对码，并访问 <code>#/pair?host={location.hostname}&port={location.port}</code></div>}
+                </>
+              )}
+              {/* VNC 密码（v18.9.5）：应用内输入，替代手机浏览器会屏蔽的原生 prompt */}
+              {state === 'need-password' && (
+                <>
+                  <div className="text-[15px] font-medium">输入 VNC 密码</div>
+                  <div className="text-[12px]" style={{ color: 'rgba(255,255,255,.6)' }}>
+                    即主机「一键配置 VNC」时设置的密码（macOS 屏幕共享密码）
+                  </div>
+                  <div className="flex gap-2 justify-center mt-1">
+                    <input type="password" value={vncPassword}
+                      onChange={e => setVncPassword(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' && vncPassword && !pwdBusy) {
+                          setPwdBusy(true)
+                          try { rfbRef.current?.sendCredentials({ password: vncPassword }) } catch {}
+                          setPwdBusy(false)
+                        }
+                      }}
+                      placeholder="VNC 密码" autoFocus
+                      className="px-3 py-2 rounded-lg text-[13px] outline-none"
+                      style={{ background: 'rgba(255,255,255,.1)', border: '1px solid rgba(255,255,255,.2)', color: '#fff', width: 200 }} />
+                    <button disabled={!vncPassword || pwdBusy} onClick={() => {
+                      setPwdBusy(true)
+                      try { rfbRef.current?.sendCredentials({ password: vncPassword }) } catch {}
+                      setPwdBusy(false)
+                    }} className="px-4 rounded-lg text-[12px] font-medium"
+                      style={{ background: vncPassword ? '#2997ff' : 'rgba(255,255,255,.15)', color: '#fff' }}>
+                      连接
+                    </button>
+                  </div>
                 </>
               )}
               {/* VNC 未开：明确引导（v18.9.2） */}

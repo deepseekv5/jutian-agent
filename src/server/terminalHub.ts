@@ -52,22 +52,33 @@ function wrapperPath(dataDir: string): string {
   return path.join(dataDir, 'terminal-wrapper.sh')
 }
 
-/** 启动终端 shell 会话。spawn 参数全部为静态值（/bin/sh + 静态 wrapper 路径）。 */
-export function spawnTerminalSession(cwd: string, dataDir: string): TerminalSession {
+/**
+ * 启动终端 shell 会话。spawn 参数全部为静态值（PATH 里的 sh + 静态 wrapper 路径）。
+ * 全平台：POSIX 用 sh（安卓 toybox sh / Linux dash / macOS bash 的 sh 模式均可），
+ * Windows 由 serve 层单独走 powershell 分支（见 serve.ts）。
+ * 不硬编码 /bin/bash——安卓没有该路径（记忆里的 ABI/工具坑）。
+ */
+export function spawnTerminalSession(cwd: string, dataDir: string, platform?: string): TerminalSession {
   const wp = wrapperPath(dataDir)
-  try {
-    fs.writeFileSync(wp, [
-      '#!/bin/sh',
-      '# 巨天agent 远程终端 wrapper（静态内容，由 serve 写入；勿手改）',
-      "export PS1='jt> '",
-      'exec /bin/bash -i',
-      '',
-    ].join('\n'), { mode: 0o755 })
-  } catch { /* 写盘失败则 wrapper 缺失，下方回退直连 bash（参数数组 spawn） */ }
-  const useWrapper = fs.existsSync(wp)
-  const proc = useWrapper
-    ? cp.spawn('/bin/sh', [wp], { cwd, env: { ...process.env as Record<string, string>, TERM: 'dumb' }, stdio: ['pipe', 'pipe', 'pipe'] })
-    : cp.spawn('/bin/bash', ['-i'], { cwd, env: { ...process.env as Record<string, string>, TERM: 'dumb' }, stdio: ['pipe', 'pipe', 'pipe'] })
+  let proc: cp.ChildProcess
+  if (platform === 'win32') {
+    // Windows：PowerShell 交互会话（参数数组，无字符串拼接）
+    proc = cp.spawn('powershell.exe', ['-NoExit', '-NoProfile'], { cwd, env: { ...process.env as Record<string, string>, TERM: 'dumb' }, stdio: ['pipe', 'pipe', 'pipe'] })
+  } else {
+    try {
+      fs.writeFileSync(wp, [
+        '#!/bin/sh',
+        '# 巨天agent 远程终端 wrapper（静态内容，由 serve 写入；勿手改）',
+        "export PS1='jt> '",
+        'exec sh -i',
+        '',
+      ].join('\n'), { mode: 0o755 })
+    } catch { /* 写盘失败则 wrapper 缺失，下方回退直连 sh（参数数组 spawn） */ }
+    const useWrapper = fs.existsSync(wp)
+    proc = useWrapper
+      ? cp.spawn('sh', [wp], { cwd, env: { ...process.env as Record<string, string>, TERM: 'dumb' }, stdio: ['pipe', 'pipe', 'pipe'] })
+      : cp.spawn('sh', ['-i'], { cwd, env: { ...process.env as Record<string, string>, TERM: 'dumb' }, stdio: ['pipe', 'pipe', 'pipe'] })
+  }
   const id = 't' + crypto.randomBytes(4).toString('hex')
   const sess: TerminalSession = { id, proc, buf: '', closed: false, lastAt: Date.now(), streams: new Set(), cwd }
   __termSessions.set(id, sess)

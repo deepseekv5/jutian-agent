@@ -3751,8 +3751,14 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
     const ra = String(req.socket.remoteAddress || "");
     return ra === "127.0.0.1" || ra === "::1" || ra === "::ffff:127.0.0.1";
   })();
+  // v18.9.5：**真本机**判据——回环 socket **且** Host 非隧道域。cloudflared 的
+  // 请求从回环进来但 Host 是 *.trycloudflare.com（代表外部设备），绝不能算本机。
+  // 所有「仅限本机」端点（remote/info 泄露 token、remote/rotate 踢掉全部设备、
+  // notices POST、devicesHub 非 token 保底）都必须用这个判据，否则隧道上的
+  // 外部设备能读 token/改配置。
+  const __trulyLocal = __isLocal && !isTunnelHost(req.headers.host);
   // v18.9：隧道域请求（回环转发，代表外部设备）与非本机请求同走配对令牌校验
-  if ((!__isLocal || isTunnelHost(req.headers.host)) && !isDevicesPublicRemote(url)) {
+  if (!__trulyLocal && !isDevicesPublicRemote(url)) {
     const __token = (() => {
       try {
         const o = JSON.parse(fs.readFileSync(path.join(DATA_DIR, "remote.json"), "utf-8"));
@@ -5431,7 +5437,7 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
       catch { return json(res, []); }
     }
     if (url.pathname === "/api/notices" && req.method === "POST") {
-      if (!__isLocal) return json(res, { error: "仅限本机" }, 403);
+      if (!__trulyLocal) return json(res, { error: "仅限本机" }, 403);
       const n = await body(req);
       pushServerNotice({ type: n.type || "system", title: String(n.title || "").slice(0, 80), body: String(n.body || "").slice(0, 200) });
       return json(res, { ok: true });
@@ -5587,7 +5593,7 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
 
     // ─── 手机远程（v5.5）：配对信息仅本机可读；会话信息需配对码 ───
     if (url.pathname === "/api/remote/info" && req.method === "GET") {
-      if (!__isLocal) return json(res, { error: "仅限本机" }, 403);
+      if (!__trulyLocal) return json(res, { error: "仅限本机" }, 403);
       const __token = (() => {
         try {
           const o = JSON.parse(fs.readFileSync(path.join(DATA_DIR, "remote.json"), "utf-8"));
@@ -5613,7 +5619,7 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
       return json(res, { ip: __lan, port: PORT, token: __token, url: `http://${__lan}:${PORT}/remote.html?t=${__token}`, model: __st.model || "" });
     }
     if (url.pathname === "/api/remote/rotate" && req.method === "POST") {
-      if (!__isLocal) return json(res, { error: "仅限本机" }, 403);
+      if (!__trulyLocal) return json(res, { error: "仅限本机" }, 403);
       const t = crypto.randomBytes(16).toString("hex");
       try {
         fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -5658,7 +5664,7 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
         }
         const __sup = url.searchParams.get("t") || String(req.headers["x-remote-token"] || "");
         if (__sup && __sup === deviceRemoteToken()) return true;
-        return !APP_UI_ONLY && __isLocal;
+        return !APP_UI_ONLY && __trulyLocal;
       };
 
       if (url.pathname === "/api/devices/info" && req.method === "GET") {
@@ -5862,15 +5868,8 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
         try { d = await body(req); } catch {}
         const cwd = safeCwd(String(d.cwd || ""));
         if (TERMINAL_HUB.terminalSessions().length >= 4) return json(res, { error: "终端会话已达上限（4）" }, 409);
-        const sess = TERMINAL_HUB.spawnTerminalSession(cwd, DATA_DIR, IS_WIN ? "powershell.exe" : "");
-        // Windows 走 powershell 直连（wrapper 是 POSIX shell 脚本），其余平台 wrapper→bash
-        if (IS_WIN) {
-          const pw = cp.spawn("powershell.exe", ["-NoExit", "-NoProfile"], { cwd, env: { ...shellEnv(), TERM: "dumb" }, stdio: ["pipe", "pipe", "pipe"] });
-          sess.proc = pw;
-          pw.stdout?.on("data", (c) => TERMINAL_HUB.terminalPush(sess, c));
-          pw.stderr?.on("data", (c) => TERMINAL_HUB.terminalPush(sess, c));
-          pw.on("close", () => { sess.closed = true });
-        }
+        // 全平台：Windows 走 powershell；POSIX（含安卓 sh）走 wrapper→sh
+        const sess = TERMINAL_HUB.spawnTerminalSession(cwd, DATA_DIR, process.platform);
         return json(res, { success: true, id: sess.id, cwd });
       }
       if (url.pathname === "/api/terminal/list" && req.method === "GET") {
@@ -8223,14 +8222,17 @@ try {
       // （仅安全上下文/TLS 可用）——局域网 http 下「密码正确也过不了」的根因。
       // 这里在桥接层把类型列表过滤成只留 2(VNCAuth)，noVNC 即可用 VNCAuth 密码
       // （就是一键配置时 kickstart -vncpw 设的 legacy VNC 密码）完成认证。
-      // 状态：0=等服务端版本串 1=等类型列表 2=已改写透传
+      // 状态：0=等服务端版本串 1=等类型列表(需客户端发 0x01 请求) 2=已改写透传
+      // 健壮性：只有客户端**明确请求**类型列表才改写——RFB 3.3 无此阶段（服务端
+      // 直接发认证挑战），避免把挑战字节误判成类型列表。
       let vncHs = 0
       let verBuf = Buffer.alloc(0)
+      let askedTypes = false
       client.on("message", (d: Buffer) => {
         try {
           const b = Buffer.isBuffer(d) ? d : Buffer.from(String(d))
-          // 客户端请求类型列表（1 字节 0x01）→ 进入等待改写态
-          if (vncHs === 1 && b.length === 1 && b[0] === 1) { /* 保持 1，下一次 tcp 数据即类型列表 */ }
+          // 客户端请求类型列表（1 字节 0x01）→ 标记，下一次 tcp 数据即类型列表
+          if (vncHs === 1 && b.length === 1 && b[0] === 1) askedTypes = true
           tcp.write(b)
         } catch {}
       })
@@ -8250,7 +8252,7 @@ try {
               if (!rest.length) return
               d = rest
             }
-            if (vncHs === 1 && d.length >= 2 && d[0] <= 8 && d[0] !== 0x52) {
+            if (vncHs === 1 && askedTypes && d.length >= 2 && d[0] >= 1 && d[0] <= 16 && d[0] <= d.length - 1) {
               // 类型列表：[count][types...]——只保留 VNCAuth(2)
               const types = [...d.slice(1, 1 + d[0])]
               if (types.includes(2)) {
@@ -8261,7 +8263,7 @@ try {
               vncHs = 2
               return
             }
-            vncHs = 2 // 非预期报文，透传
+            vncHs = 2 // 非预期报文（如 RFB 3.3 直接认证），透传
           }
           client.send(d)
         } catch {}

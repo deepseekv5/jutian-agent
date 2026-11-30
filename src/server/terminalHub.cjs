@@ -60,20 +60,25 @@ function terminalPush(sess, chunk) {
 function wrapperPath(dataDir) {
   return path.join(dataDir, "terminal-wrapper.sh");
 }
-function spawnTerminalSession(cwd, dataDir) {
+function spawnTerminalSession(cwd, dataDir, platform) {
   const wp = wrapperPath(dataDir);
-  try {
-    fs.writeFileSync(wp, [
-      "#!/bin/sh",
-      "# \u5DE8\u5929agent \u8FDC\u7A0B\u7EC8\u7AEF wrapper\uFF08\u9759\u6001\u5185\u5BB9\uFF0C\u7531 serve \u5199\u5165\uFF1B\u52FF\u624B\u6539\uFF09",
-      "export PS1='jt> '",
-      "exec /bin/bash -i",
-      ""
-    ].join("\n"), { mode: 493 });
-  } catch {
+  let proc;
+  if (platform === "win32") {
+    proc = cp.spawn("powershell.exe", ["-NoExit", "-NoProfile"], { cwd, env: { ...process.env, TERM: "dumb" }, stdio: ["pipe", "pipe", "pipe"] });
+  } else {
+    try {
+      fs.writeFileSync(wp, [
+        "#!/bin/sh",
+        "# \u5DE8\u5929agent \u8FDC\u7A0B\u7EC8\u7AEF wrapper\uFF08\u9759\u6001\u5185\u5BB9\uFF0C\u7531 serve \u5199\u5165\uFF1B\u52FF\u624B\u6539\uFF09",
+        "export PS1='jt> '",
+        "exec sh -i",
+        ""
+      ].join("\n"), { mode: 493 });
+    } catch {
+    }
+    const useWrapper = fs.existsSync(wp);
+    proc = useWrapper ? cp.spawn("sh", [wp], { cwd, env: { ...process.env, TERM: "dumb" }, stdio: ["pipe", "pipe", "pipe"] }) : cp.spawn("sh", ["-i"], { cwd, env: { ...process.env, TERM: "dumb" }, stdio: ["pipe", "pipe", "pipe"] });
   }
-  const useWrapper = fs.existsSync(wp);
-  const proc = useWrapper ? cp.spawn("/bin/sh", [wp], { cwd, env: { ...process.env, TERM: "dumb" }, stdio: ["pipe", "pipe", "pipe"] }) : cp.spawn("/bin/bash", ["-i"], { cwd, env: { ...process.env, TERM: "dumb" }, stdio: ["pipe", "pipe", "pipe"] });
   const id = "t" + crypto.randomBytes(4).toString("hex");
   const sess = { id, proc, buf: "", closed: false, lastAt: Date.now(), streams: /* @__PURE__ */ new Set(), cwd };
   __termSessions.set(id, sess);
