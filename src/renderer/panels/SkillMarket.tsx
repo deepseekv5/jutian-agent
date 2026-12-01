@@ -293,7 +293,12 @@ export default function SkillMarket({ onClose, embedded: _embedded }: { onClose:
               <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
             </svg>
             <p className="text-[13px]" style={{ color: c.textMuted }}>
-              {activeTab === 'installed' ? tt('skills.emptyInstalled') : search ? tt('state.noResult') : tt('state.empty')}
+              {/* 「市场」页签语义上排除已安装——全部装完后列表必然为空，
+                  此时给可操作指引而非笼统的「暂无内容」（实测误以为坏了） */}
+              {activeTab === 'installed' ? tt('skills.emptyInstalled')
+                : search ? tt('state.noResult')
+                : activeTab === 'market' && installedIds.size > 0 ? tt('skills.marketAllInstalled')
+                : tt('state.empty')}
             </p>
           </div>
         ) : (

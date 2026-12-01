@@ -155,6 +155,7 @@ export const STRINGS: Record<string, Entry> = {
   'skills.hideMd': { zh: '收起说明', en: 'Hide details' },
   'skills.installFromGithub': { zh: '粘贴 GitHub 仓库 URL 安装…', en: 'Paste a GitHub repo URL to install…' },
   'skills.emptyInstalled': { zh: '暂无已安装的 Skills', en: 'No skills installed yet' },
+  'skills.marketAllInstalled': { zh: '市场技能已全部安装——切换到「已安装」页签查看管理', en: 'All market skills are installed — manage them in the Installed tab' },
   'skills.stale': { zh: '缓存数据（网络不可达）', en: 'Cached data (offline)' },
 
   // ── 设置 ──
