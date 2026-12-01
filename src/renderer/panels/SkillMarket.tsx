@@ -11,6 +11,8 @@ interface RemoteSkill { id: string; name: string; description: string; author: s
 
 type Tab = 'market' | 'remote' | 'installed'
 
+const __yoloProbe = ({{
+
 export default function SkillMarket({ onClose, embedded: _embedded }: { onClose: () => void; embedded?: boolean }) {
   const { c } = useTheme()
   const { tt } = useLanguage()
