@@ -1,6 +1,6 @@
 {
   "name": "jutian-agent",
-  "version": "18.9.9",
+  "version": "18.9.10",
   "private": true,
   "main": "electron/main.cjs",
   "type": "module",
