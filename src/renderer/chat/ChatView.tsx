@@ -94,9 +94,18 @@ export default function ChatView({ messages, streamingId, chatMode = 'general', 
   // 跨设备接力（v18.9.0）：订阅服务端会话级 live 广播，另一端生成时跟随渲染
   const live = useSessionLive(sessionId, isStreaming)
   // 对端生成结束 → re-fetch 持久化消息（跟随端不经过本地流式状态）
+  // 多端同时生成时会连续收到多个 live-end（endTick 连涨），每次都 dispatch
+  // 会让 useChat 并发跑多个 listMessages——合并成一个尾随事件，行为等价但只拉一次。
+  const liveEndTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => {
-    if (live.endTick > 0) window.dispatchEvent(new CustomEvent('chat-live-end', { detail: { sessionId } }))
+    if (live.endTick <= 0) return
+    if (liveEndTimer.current) clearTimeout(liveEndTimer.current)
+    liveEndTimer.current = setTimeout(() => {
+      liveEndTimer.current = null
+      window.dispatchEvent(new CustomEvent('chat-live-end', { detail: { sessionId } }))
+    }, 150)
   }, [live.endTick, sessionId])
+  useEffect(() => () => { if (liveEndTimer.current) clearTimeout(liveEndTimer.current) }, [])
 
 
   // 网络阶段条（v13.5.2）：免费线路（OpenCode 等）高峰期首字节要排队很久，

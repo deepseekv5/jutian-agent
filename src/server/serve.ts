@@ -3604,6 +3604,10 @@ function deviceRemoteToken() {
 // fan-out（见下方 send 包装）；跟随端经 GET /api/sessions/:id/live 订阅。
 // 值为 Set<res>（每个跟随端一个 SSE 连接）；断开由端点的 req.on('close') 清理。
 var __liveSubs = new Map();
+// v18.9.x：VNC 一键配置（kickstart -restart）是全局独占操作，两次并发调用
+// 会互相重启屏幕共享代理、甚至用不同的 VNC 密码覆盖彼此。用进程内锁串行化：
+// 已有配置在飞时后来者直接 409，避免 sudo 进程互相干扰。
+var __vncSetupBusy = false;
 function __liveFanRaw(sid, obj) {
   const set = __liveSubs.get(String(sid || ""));
   if (!set) return;
@@ -5699,6 +5703,12 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
         // v18.9.1 自动组网：双端都开「自动组网」时免码互信。约束：仅限同一局域网
         // 的私有网段来源（远程门卫已限 LAN/隧道）+ 双方开关均开。默认关闭，面板可开。
         if (d.auto === true) {
+          // 自动组网按设计仅限局域网：proxy-pair 是 A→B 直连（Host 为 B 的 LAN IP），
+          // 而经 cloudflared 隧道进来的请求 Host 是 *.trycloudflare.com，代表的是
+          // 公网外部设备（即便 socket 来自回环）。此前只检查本机开关，隧道上的
+          // 外部设备只要知道 URL 就能凭 auto=true 免码拿到 token——补这一道来源
+          // 校验，如实落实「仅限同网段」的约束（不影响局域网正常自动组网）。
+          if (isTunnelHost(req.headers.host)) return json(res, { success: false, error: "自动组网仅限局域网" }, 403);
           const cfgFile = path.join(DATA_DIR, "devices_settings.json");
           let cfg: Record<string, unknown> = {};
           try { cfg = JSON.parse(fs.readFileSync(cfgFile, "utf-8")); } catch {}
@@ -5786,13 +5796,29 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
             hint: "请手动开启：系统偏好设置 → 共享 → 屏幕共享（勾选后即可用管理密码作为 VNC 密码连接）。",
           });
         }
+        // 进程内独占：kickstart -restart 是全局操作，并发调用会互相重启代理/覆盖密码。
+        // try/finally 保证每个 return 与抛错路径都释放锁。
+        if (__vncSetupBusy) return json(res, { success: false, error: "VNC 配置正在进行中，请稍后再试" }, 409);
+        __vncSetupBusy = true;
+        try {
         const sudoRun = (args: string[], pw: string) => new Promise<{ code: number; err: string }>((resolve) => {
           const p = cp.spawn("sudo", ["-S", "-p", "", KICKSTART, ...args], { stdio: ["pipe", "pipe", "pipe"] });
           let err = "";
+          let settled = false;
+          let killTimer: ReturnType<typeof setTimeout> | null = null;
+          const finish = (code: number) => {
+            if (settled) return;
+            settled = true;
+            if (killTimer) clearTimeout(killTimer); // 进程已结束，撤掉兜底 kill 定时器
+            resolve({ code, err });
+          };
           p.stderr.on("data", (c) => { err += String(c); });
-          p.on("close", (code) => resolve({ code: code || 0, err }));
+          // spawn 失败（sudo 不存在/权限异常）会发 'error'——无监听器是未处理异常，
+          // 独立模式会打挂整个 serve。按非 0 退出处理并 resolve，绝不遗留悬挂 Promise。
+          p.on("error", (e) => { err += String((e && e.message) || e); finish(1); });
+          p.on("close", (code) => finish(code || 0));
           try { p.stdin.write(pw + "\n"); p.stdin.end(); } catch {}
-          setTimeout(() => { try { p.kill("SIGKILL") } catch {} }, 30000);
+          killTimer = setTimeout(() => { try { p.kill("SIGKILL") } catch {} }, 30000);
         });
         const step1 = await sudoRun(["-activate", "-configure", "-access", "-on", "-restart", "-agent", "-privs", "-all"], adminPw);
         if (step1.code !== 0) return json(res, { success: false, error: "开启屏幕共享失败：管理密码错误或权限被组策略限制", detail: step1.err.slice(0, 200) });
@@ -5824,6 +5850,9 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
           warning: step2Warn || undefined,
           error: __open ? undefined : "已执行配置但 5900 未在 8 秒内就绪（可稍后在面板重探）",
         });
+        } finally {
+          __vncSetupBusy = false;
+        }
       }
 
       // ─── 文件互传（v18.9.1）：设备 ⇄ 主机，收件箱落在 DATA_DIR/shared/ ───
@@ -5872,7 +5901,12 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
           "Content-Length": fs.statSync(fp).size,
           "Content-Disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(name),
         });
-        fs.createReadStream(fp).pipe(res);
+        // 安全修复：existsSync/statSync 到 createReadStream 之间有 TOCTOU 窗口
+        // （文件可能被并发 DELETE），且读流本身可能 EIO。无 error 监听器的流
+        // 抛 'error' 会变成未处理异常，独立模式直接打挂整个 serve 进程。
+        const __dl = fs.createReadStream(fp);
+        __dl.on("error", () => { try { res.destroy() } catch {} });
+        __dl.pipe(res);
         return;
       }
       if (/^\/api\/devices\/files\/[^/]+$/.test(url.pathname) && req.method === "DELETE") {
@@ -5912,7 +5946,9 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
         const cwd = safeCwd(String(d.cwd || ""));
         if (TERMINAL_HUB.terminalSessions().length >= 4) return json(res, { error: "终端会话已达上限（4）" }, 409);
         // 全平台：Windows 走 powershell；POSIX（含安卓 sh）走 wrapper→sh
-        const sess = TERMINAL_HUB.spawnTerminalSession(cwd, DATA_DIR, process.platform);
+        // 第 4 个参数让内核侧原子复核上限（防御未来在检查与 spawn 之间引入 await 的竞态）
+        const sess = TERMINAL_HUB.spawnTerminalSession(cwd, DATA_DIR, process.platform, 4);
+        if (!sess) return json(res, { error: "终端会话已达上限（4）" }, 409);
         return json(res, { success: true, id: sess.id, cwd });
       }
       if (url.pathname === "/api/terminal/list" && req.method === "GET") {
@@ -8286,7 +8322,13 @@ try {
             const merged = verBuf.length ? Buffer.concat([verBuf, d]) : d
             if (vncHs === 0) {
               const nl = merged.indexOf(10)
-              if (nl < 0) { verBuf = merged; return } // 版本串未收全，攒着
+              // RFB 版本串形如 "RFB 003.008\n"（12 字节）。恶性/故障服务端一直
+              // 不发换行会让 verBuf 无限增长——设 256 字节上限，超限直接断连，
+              // 避免单条长连接把主进程内存吃光。
+              if (nl < 0) {
+                if (merged.length > 256) { bye(); return }
+                verBuf = merged; return
+              } // 版本串未收全，攒着
               verBuf = Buffer.alloc(0)
               vncHs = 1
               const ver = merged.slice(0, nl + 1)

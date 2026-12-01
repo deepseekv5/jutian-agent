@@ -60,21 +60,31 @@ function terminalPush(sess, chunk) {
 function wrapperPath(dataDir) {
   return path.join(dataDir, "terminal-wrapper.sh");
 }
-function spawnTerminalSession(cwd, dataDir, platform) {
+function spawnTerminalSession(cwd, dataDir, platform, maxSessions = 0) {
+  if (maxSessions > 0 && __termSessions.size >= maxSessions) return null;
   const wp = wrapperPath(dataDir);
   let proc;
   if (platform === "win32") {
     proc = cp.spawn("powershell.exe", ["-NoExit", "-NoProfile"], { cwd, env: { ...process.env, TERM: "dumb" }, stdio: ["pipe", "pipe", "pipe"] });
   } else {
+    const wrapperBody = [
+      "#!/bin/sh",
+      "# \u5DE8\u5929agent \u8FDC\u7A0B\u7EC8\u7AEF wrapper\uFF08\u9759\u6001\u5185\u5BB9\uFF0C\u7531 serve \u5199\u5165\uFF1B\u52FF\u624B\u6539\uFF09",
+      "export PS1='jt> '",
+      "exec sh -i",
+      ""
+    ].join("\n");
     try {
-      fs.writeFileSync(wp, [
-        "#!/bin/sh",
-        "# \u5DE8\u5929agent \u8FDC\u7A0B\u7EC8\u7AEF wrapper\uFF08\u9759\u6001\u5185\u5BB9\uFF0C\u7531 serve \u5199\u5165\uFF1B\u52FF\u624B\u6539\uFF09",
-        "export PS1='jt> '",
-        "exec sh -i",
-        ""
-      ].join("\n"), { mode: 493 });
-    } catch {
+      fs.writeFileSync(wp, wrapperBody, { mode: 493, flag: "wx" });
+    } catch (e) {
+      if (e.code !== "EEXIST") {
+        try {
+          if (fs.existsSync(wp) && fs.readFileSync(wp, "utf-8") !== wrapperBody) {
+            fs.writeFileSync(wp, wrapperBody, { mode: 493 });
+          }
+        } catch {
+        }
+      }
     }
     const useWrapper = fs.existsSync(wp);
     proc = useWrapper ? cp.spawn("sh", [wp], { cwd, env: { ...process.env, TERM: "dumb" }, stdio: ["pipe", "pipe", "pipe"] }) : cp.spawn("sh", ["-i"], { cwd, env: { ...process.env, TERM: "dumb" }, stdio: ["pipe", "pipe", "pipe"] });
@@ -84,6 +94,14 @@ function spawnTerminalSession(cwd, dataDir, platform) {
   __termSessions.set(id, sess);
   if (proc.stdout) proc.stdout.on("data", (c) => terminalPush(sess, c));
   if (proc.stderr) proc.stderr.on("data", (c) => terminalPush(sess, c));
+  proc.on("error", (e) => {
+    try {
+      terminalPush(sess, `
+[spawn error] ${e.message}
+`);
+    } catch {
+    }
+  });
   proc.on("close", () => {
     sess.closed = true;
     for (const r of sess.streams) {

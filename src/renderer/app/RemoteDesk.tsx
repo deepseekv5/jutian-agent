@@ -125,7 +125,7 @@ export default function RemoteDesk() {
       <div className="h-11 shrink-0 flex items-center gap-2 px-3" style={{ borderBottom: '1px solid rgba(255,255,255,.1)' }}>
         <span className="text-[12.5px] font-medium">远程桌面</span>
         <span className="text-[11px] px-2 py-0.5 rounded-full font-mono" style={{ background: 'rgba(255,255,255,.08)' }}>
-          {state === 'connected' ? '已连接' : state === 'connecting' ? '连接中…' : state === 'failed' ? '失败' : '已断开'}
+          {state === 'connected' ? '已连接' : state === 'need-password' ? '等待密码' : state === 'vnc-off' ? 'VNC 未开' : state === 'unpaired' ? '未配对' : state === 'connecting' ? '连接中…' : state === 'failed' ? '失败' : '已断开'}
         </span>
         <div className="flex-1" />
         <button onClick={() => setScale(v => !v)} className="h-8 px-3 rounded-lg text-[12px]" style={{ border: '1px solid rgba(255,255,255,.16)' }}>
@@ -196,8 +196,9 @@ export default function RemoteDesk() {
                   </div>
                 </>
               )}
-              {/* 其他非就绪态：原文案 */}
-              {state !== 'unpaired' && state !== 'vnc-off' && (
+              {/* 其他非就绪态：原文案。v18.9.9：必须排除 need-password——
+                  否则密码输入卡与「未连接+排查清单」同时渲染（实测 bug）。 */}
+              {state !== 'unpaired' && state !== 'vnc-off' && state !== 'need-password' && (
                 <>
                   <div className="text-[15px] font-medium">{state === 'connecting' || state === 'precheck' ? '正在建立连接…' : notice || '未连接'}</div>
                   {state !== 'connecting' && state !== 'precheck' && (

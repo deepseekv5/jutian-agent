@@ -4,6 +4,8 @@
 
 # 巨天 Agent 版本更新要点
 
+* **v18.9.9**：**三路深度 bug 排查——3 个 P0 崩溃级 + 10 个真 bug 修复**（浏览器真实 GUI 实测 + serve 并发审计 + 前端状态机审计）。**P0 崩溃**：① 文件下载 `createReadStream` 无 error 监听，TOCTOU 并发删除/EIO 抛未处理异常直接打挂 serve 进程——加 error 监听断连；② VNC setup 的 sudo spawn 无 error 监听 + 30 秒定时器悬挂——补 error 幂等处理与定时器清理；③ terminalHub spawn 无 error 监听（sh/powershell 缺失时打挂进程）——补 error 通道。**P1 安全/竞态**：④ 自动组网 auto 分支此前不校验来源，隧道上已配对设备可免码接入——隧道 Host 直接 403；⑤ VNC setup 并发调用互相重启代理/覆盖密码——进程内锁+409；⑥ 终端会话上限检查非原子——内核侧原子复核（上限 4）；⑦ VNC 握手 verBuf 无上限（慢速攻击可吃光内存）——256 字节上限；⑧ terminal wrapper 并发写盘半文件——`flag:'wx'` 独占创建。**前端实测修复**：⑨ 终端页 resize 写 `stty` 到管道 sh 导致 `stdin isn't a terminal` 错误刷屏——去掉同步；⑩ 远程桌面「等待密码」时密码框与「未连接+排查清单」同时渲染——状态互斥；⑪ 顶部徽章补等待密码/VNC未开/未配对三态文案；⑫ TerminalPage StrictMode 双挂载产生孤儿终端会话+输入发A输出显示B 错乱——disposed 守卫+孤儿会话立即 DELETE；⑬ ChatView 多端并发 live-end 触发重复 re-fetch——150ms 尾随 debounce；⑭ 文件互传 120MB 大文件在手机浏览器 Base64 OOM 前预检拦截。全库 1697 测试 + e2e + 快门禁全绿，浏览器实测多设备面板五区块/命令面板/响应式布局均正常。
+
 * **v18.9.8**：修复 Mac 应用内自更新发现清单缺失——v18.9.7 换 macos-15-intel runner 后，`latest-mac.yml`（electron-updater 靠它发现新版本）不再自动进 Release，导致 Mac 用户「一键更新」失效。workflow 补显式复制该文件到产物清单；v18.9.7 Release 已按实际产物名回填 `latest-mac.yml`。应用内容无变化。
 
 * **v18.9.7**：修复 macOS Release CI——arm64 托管 runner（macos-latest / Apple Silicon）长期排队抢不到（"The job was not acquired by Runner of type hosted"，v18.9.6 连续两次 arm64 job 卡 15 分钟失败，x64 同工作流成功）。改用 macos-15-intel（稳定 Intel runner）交叉编译双架构：Xcode 原生支持双架构，@electron/rebuild -a arm64/-a x64 下载对应 Electron ABI 预编译包，verify-native.cjs 发布前自证各自架构。应用内容无变化。
