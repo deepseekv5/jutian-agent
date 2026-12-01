@@ -3198,10 +3198,18 @@ async function serveStatic(req, res) {
     // 用 fs 同步 API 判定存在性/目录：路径回退必须同步完成，避免 async stat 竞态
     if (!fs.existsSync(p) || fs.statSync(p).isDirectory()) p = path.join(DIST, "index.html");
 
-    // LRU 读盘缓存（键为绝对路径，值含 stat 结果用于 If-Modified-Since 协商）
+    // LRU 读盘缓存（键为绝对路径，值含 stat 结果用于 If-Modified-Since 协商）。
+    // v18.9.10：缓存命中必须与磁盘 mtime/size 复核——此前只在 miss 时读盘，
+    // 前端重新 build 后 serve 仍吐旧 index.html，其引用的旧 hash 资产已被
+    // vite clean 掉 → 404 白屏（「旧 serve 缓存 index.html」老坑的根因）。
+    const st = fs.statSync(p);
     let ent = staticCache.get(p);
+    if (ent && (ent.mtime !== st.mtimeMs || ent.size !== st.size)) {
+      staticCache.delete(p);
+      gzipBuf.delete(p);
+      ent = undefined;
+    }
     if (!ent) {
-      const st = fs.statSync(p);
       const data = await fsp.readFile(p);
       ent = { data, mtime: st.mtimeMs, size: data.length };
       staticCache.set(p, ent);

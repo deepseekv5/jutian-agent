@@ -41,7 +41,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTheme } from '../hooks/useTheme'
 import { useLanguage } from '../hooks/useLanguage'
-import { requestJson, post, del, storedUiToken } from '../api'
+import { requestJson, post, del, storedUiToken, ApiError } from '../api'
 import { relativeShort } from '../utils/datetime'
 
 /* ─── 契约类型 ───────────────────────────────────────────── */
@@ -96,6 +96,22 @@ function normExpiry(v: unknown): number {
   }
   const n = Number(v) || 0
   return n > 0 && n < 1e12 ? n * 1000 : n
+}
+
+/**
+ * 把底层 ApiError 翻成面板顶部横幅的用户文案。
+ * 轮询每 5s 自动重试，所以网络类错误要说「正在重试」而不是让用户去查网络；
+ * bad=false（琥珀）= 会自愈的瞬态，bad=true（红）= 需要用户行动。
+ * 原始信息（kind/status/detail）放进 detail 供 title 排查。
+ */
+function friendlyErr(e: unknown): { zh: string; en: string; bad: boolean; detail: string } {
+  const ae = e instanceof ApiError ? e : null
+  const detail = String(ae?.detail || (e as Error)?.message || e || '')
+  if (!ae) return { zh: detail || '请求失败', en: detail || 'Request failed', bad: true, detail }
+  if (ae.status === 503) return { zh: '设备中心启动中，稍候自动重试…', en: 'Device hub starting — retrying…', bad: false, detail }
+  if (ae.kind === 'network') return { zh: '与本机服务连接中断，正在自动重试…', en: 'Lost connection to the local service — retrying…', bad: false, detail }
+  if (ae.kind === 'timeout') return { zh: '本机服务响应超时，正在自动重试…', en: 'Local service timed out — retrying…', bad: false, detail }
+  return { zh: ae.message, en: ae.message, bad: true, detail }
 }
 
 /** 时间字段宽容归一：Date.parse 失败回 0（调用方以 0 判无效） */
@@ -200,7 +216,7 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
   const [startFailNoBin, setStartFailNoBin] = useState(false)
   const [logOpen, setLogOpen] = useState(false)
   const [copied, setCopied] = useState('')
-  const [err, setErr] = useState('')
+  const [err, setErr] = useState<{ zh: string; en: string; bad: boolean; detail: string } | null>(null)
   const [loading, setLoading] = useState(true)
 
   // ── 电脑互联（第四区块）状态 ──
@@ -243,7 +259,11 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
 
   /* ─── 数据加载 ─── */
 
+  // 刷新中标志：过期后倒计时每秒 tick，没有它会每秒重发一个 pair-code POST
+  const pairRefreshingRef = useRef(false)
   const refreshPairCode = useCallback(async () => {
+    if (pairRefreshingRef.current) return
+    pairRefreshingRef.current = true
     try {
       const d = await post<PairCodeResp>('/api/devices/pair-code', {}, { timeoutMs: 10000 })
       if (d?.code) {
@@ -253,7 +273,9 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
         })
       }
     } catch (e) {
-      setErr(String((e as Error)?.message || e))
+      setErr(friendlyErr(e))
+    } finally {
+      pairRefreshingRef.current = false
     }
   }, [])
 
@@ -270,9 +292,9 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
     ])
     if (infoR.status === 'fulfilled') {
       setInfo(infoR.value)
-      setErr('')
+      setErr(null)
     } else if (infoR.reason) {
-      setErr(String((infoR.reason as Error)?.message || infoR.reason))
+      setErr(friendlyErr(infoR.reason))
     }
     if (tunnelR.status === 'fulfilled') setTunnel(tunnelR.value)
     if (histR.status === 'fulfilled') {
@@ -613,8 +635,13 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
 
       <div className="flex-1 overflow-y-auto scrollbar-thin p-5 space-y-3">
         {err && (
-          <div className="px-3 py-2 rounded-lg text-[11px]" style={{ color: c.toolErr, background: `${c.toolErr}10`, border: `1px solid ${c.toolErr}33` }}>
-            {err}
+          <div
+            className="px-3 py-2 rounded-lg text-[11px]"
+            title={err.detail}
+            style={err.bad
+              ? { color: c.toolErr, background: `${c.toolErr}10`, border: `1px solid ${c.toolErr}33` }
+              : { color: '#b45309', background: '#f59e0b15', border: '1px solid #f59e0b44' }}>
+            {t(err.zh, err.en)}
           </div>
         )}
 
@@ -666,22 +693,24 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
                   </div>
                 </div>
 
-                {/* mDNS：状态开关只展示——广播由 serve 自动开启，这里不提供手动开关 */}
-                <div className="flex items-center gap-2 text-[11.5px]">
+                {/* mDNS：状态开关只展示——广播由 serve 自动开启，这里不提供手动开关。
+                    状态词/主机名不可收缩（否则「已开启」被压成两行、主机名中途断词），
+                    由尾部说明文字承担收缩（truncate）。 */}
+                <div className="flex items-center gap-2 text-[11.5px] min-w-0">
                   <span className="shrink-0" style={{ color: c.textTertiary, width: 88 }}>{t('mDNS 广播', 'mDNS')}</span>
                   <span
                     aria-readonly
-                    className="relative inline-flex items-center h-4 w-8 rounded-full align-middle"
+                    className="relative inline-flex items-center h-4 w-8 rounded-full align-middle shrink-0"
                     style={{ background: info.mdns?.running ? '#22c55e' : c.border, opacity: 0.85 }}>
                     <span
                       className="absolute w-3 h-3 rounded-full bg-white transition-all"
                       style={{ left: info.mdns?.running ? 18 : 2, top: 2 }} />
                   </span>
-                  <span style={{ color: c.textSecondary }}>
+                  <span className="shrink-0 whitespace-nowrap" style={{ color: c.textSecondary }}>
                     {info.mdns?.running ? t('已开启', 'On') : t('未开启', 'Off')}
                   </span>
-                  {info.mdns?.name && <span className="font-mono text-[10.5px]" style={{ color: c.textTertiary }}>{info.mdns.name}</span>}
-                  <span className="text-[10px]" style={{ color: c.textMuted }}>{t('广播由 serve 自动开启，此处仅展示', 'Broadcast is managed by serve automatically')}</span>
+                  {info.mdns?.name && <span className="font-mono text-[10.5px] shrink-0 whitespace-nowrap" style={{ color: c.textTertiary }} title={info.mdns.name}>{info.mdns.name}</span>}
+                  <span className="text-[10px] min-w-0 truncate" style={{ color: c.textMuted }} title={t('广播由 serve 自动开启，此处仅展示', 'Broadcast is managed by serve automatically')}>{t('广播由 serve 自动开启，此处仅展示', 'Broadcast is managed by serve automatically')}</span>
                 </div>
               </div>
 
@@ -696,7 +725,12 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
                     {pairCode?.code || '······'}
                   </div>
                   <div className="flex items-center gap-1.5 text-[10.5px]" style={{ color: c.textTertiary }}>
-                    <span>{pairCode ? t(`${codeLeftText} 后过期，自动刷新`, `expires in ${codeLeftText}, auto-renews`) : t('获取配对码…', 'Fetching code…')}</span>
+                    {/* 归零瞬间不显示「00:00 后过期」——新码还在路上，直接说「刷新中」 */}
+                    <span>{pairCode
+                      ? (codeLeft > 0
+                        ? t(`${codeLeftText} 后过期，自动刷新`, `expires in ${codeLeftText}, auto-renews`)
+                        : t('已过期，正在刷新…', 'Expired — renewing…'))
+                      : t('获取配对码…', 'Fetching code…')}</span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     {pairCode && secBtn(t('复制配对码', 'Copy code'), () => copy(pairCode.code, 'code'))}
