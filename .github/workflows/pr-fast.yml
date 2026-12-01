@@ -37,6 +37,12 @@ jobs:
       - name: 安装依赖
         run: npm ci
 
+      # serve.cjs 被 gitignore（构建产物），checkout 后不存在——verify 的
+      # 「构建产物新鲜度」会直接报「缺失」。esbuild 链只要几秒，先编译再跑
+      # 快门禁。（此前该步在所有改 serve 的 PR 上恒红，v18.9.10 修）
+      - name: 编译 serve 产物
+        run: npm run build:server
+
       - name: 快门禁（lint 改动文件 + 关联测试 + 契约）
         shell: bash
         run: |
