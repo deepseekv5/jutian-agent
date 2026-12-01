@@ -108,6 +108,7 @@ function friendlyErr(e: unknown): { zh: string; en: string; bad: boolean; detail
   const ae = e instanceof ApiError ? e : null
   const detail = String(ae?.detail || (e as Error)?.message || e || '')
   if (!ae) return { zh: detail || '请求失败', en: detail || 'Request failed', bad: true, detail }
+  if (ae.status === 401) return { zh: '未授权：请从巨天agent 窗口打开本面板，或先完成设备配对', en: 'Unauthorized — open this panel from the 巨天agent window, or pair this device first', bad: true, detail }
   if (ae.status === 503) return { zh: '设备中心启动中，稍候自动重试…', en: 'Device hub starting — retrying…', bad: false, detail }
   if (ae.kind === 'network') return { zh: '与本机服务连接中断，正在自动重试…', en: 'Lost connection to the local service — retrying…', bad: false, detail }
   if (ae.kind === 'timeout') return { zh: '本机服务响应超时，正在自动重试…', en: 'Local service timed out — retrying…', bad: false, detail }
@@ -261,6 +262,9 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
 
   // 刷新中标志：过期后倒计时每秒 tick，没有它会每秒重发一个 pair-code POST
   const pairRefreshingRef = useRef(false)
+  // 配对码错误走独立 state：此前混进全局 err，5s 轮询 info 成功即被 setErr(null)
+  // 清掉——用户看到的是永久「获取配对码…」而无任何提示（实测 401 场景复现）。
+  const [codeErr, setCodeErr] = useState<{ zh: string; en: string; detail: string } | null>(null)
   const refreshPairCode = useCallback(async () => {
     if (pairRefreshingRef.current) return
     pairRefreshingRef.current = true
@@ -271,9 +275,11 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
           code: String(d.code),
           expiresAt: normExpiry(d.expiresAt) || Date.now() + 5 * 60 * 1000,
         })
+        setCodeErr(null)
       }
     } catch (e) {
-      setErr(friendlyErr(e))
+      const fe = friendlyErr(e)
+      setCodeErr({ zh: fe.zh, en: fe.en, detail: fe.detail })
     } finally {
       pairRefreshingRef.current = false
     }
@@ -725,12 +731,15 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
                     {pairCode?.code || '······'}
                   </div>
                   <div className="flex items-center gap-1.5 text-[10.5px]" style={{ color: c.textTertiary }}>
-                    {/* 归零瞬间不显示「00:00 后过期」——新码还在路上，直接说「刷新中」 */}
+                    {/* 归零瞬间不显示「00:00 后过期」——新码还在路上，直接说「刷新中」。
+                        拿不到码（如未配对 401）显示行内错误，不再无提示地永久转圈。 */}
                     <span>{pairCode
                       ? (codeLeft > 0
                         ? t(`${codeLeftText} 后过期，自动刷新`, `expires in ${codeLeftText}, auto-renews`)
                         : t('已过期，正在刷新…', 'Expired — renewing…'))
-                      : t('获取配对码…', 'Fetching code…')}</span>
+                      : codeErr
+                        ? <span style={{ color: c.toolErr }} title={codeErr.detail}>{t(codeErr.zh, codeErr.en)}</span>
+                        : t('获取配对码…', 'Fetching code…')}</span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     {pairCode && secBtn(t('复制配对码', 'Copy code'), () => copy(pairCode.code, 'code'))}
