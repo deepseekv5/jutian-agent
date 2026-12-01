@@ -1204,6 +1204,12 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
               ;(async () => {
                 try {
                   for (const f of files) {
+                    // 服务端单文件上限 120MB（serve.ts）。readAsDataURL 会把文件展开成
+                    // ~4/3 体积的字符串，手机浏览器上超大文件可能直接 OOM 崩页——
+                    // 在读之前先拦截，给出明确提示而非静默崩溃。
+                    if (f.size > 120 * 1024 * 1024) {
+                      throw new Error(t(`「${f.name}」超过 120MB 上限，已跳过`, `"${f.name}" exceeds the 120MB limit and was skipped`))
+                    }
                     const b64 = await new Promise<string>((resolve, reject) => {
                       const r = new FileReader()
                       r.onload = () => resolve(String(r.result || '').split(',')[1] || '')

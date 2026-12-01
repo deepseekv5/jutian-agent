@@ -67,18 +67,12 @@ export default function TerminalPage() {
     })
 
     const onResize = () => {
+      // v18.9.9：只做 xterm 自身布局适配。此前窗口 resize 时向 shell 写
+      // `stty cols/rows`，但后端是管道式 sh（无真 PTY），stty 必然报
+      // "stdin isn't a terminal" 并把错误打进终端输出污染视图（实测）。
+      // 管道模式下 cols/rows 只是 xterm 的渲染网格，无需同步给 shell。
       try { fit.fit() } catch {}
-      const s = sessRef.current
-      const t = termRef.current
-      if (s && t && !tDisposedRef.current) {
-        // PTY 尺寸同步（script 的 pty 默认 80x24，用 stty 跟随窗口）
-        fetch(`/api/terminal/${s.id}/write${qs()}`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ data: `stty cols ${t.cols} rows ${t.rows}\n` }),
-        }).catch(() => {})
-      }
     }
-    const tDisposedRef = { current: false }
     window.addEventListener('resize', onResize)
 
     const write = (s: string) => { try { term.write(s) } catch {} }
@@ -91,15 +85,20 @@ export default function TerminalPage() {
         })
         const d = await r.json().catch(() => null)
         if (!r.ok || !d?.id) {
-          setState('closed')
-          setMsg(String(d?.error || `创建终端失败（HTTP ${r.status}）`))
+          if (!disposed) { setState('closed'); setMsg(String(d?.error || `创建终端失败（HTTP ${r.status}）`)) }
+          return
+        }
+        // StrictMode 双挂载（或快速退出）：本 effect 的 cleanup 可能已先于 POST 返回执行。
+        // 此时刚创建的远端会话无人认领——立即 DELETE，并且绝不写入 sessRef：
+        // 否则会覆盖下一次挂载的会话，导致「输入发到 A、输出显示 B」的错乱。
+        if (disposed) {
+          fetch(`/api/terminal/${encodeURIComponent(String(d.id))}${qs()}`, { method: 'DELETE' }).catch(() => {})
           return
         }
         sessRef.current = { id: String(d.id), offset: 0, es: null }
         connectStream()
       } catch (e) {
-        setState('closed')
-        setMsg(String((e as Error)?.message || e))
+        if (!disposed) { setState('closed'); setMsg(String((e as Error)?.message || e)) }
       }
     }
 
@@ -137,7 +136,6 @@ export default function TerminalPage() {
 
     return () => {
       disposed = true
-      tDisposedRef.current = true
       if (retry) { clearTimeout(retry); retry = null }
       if (idleTimer) { clearInterval(idleTimer); idleTimer = null }
       window.removeEventListener('resize', onResize)

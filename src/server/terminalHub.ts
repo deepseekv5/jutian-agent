@@ -58,22 +58,40 @@ function wrapperPath(dataDir: string): string {
  * Windows 由 serve 层单独走 powershell 分支（见 serve.ts）。
  * 不硬编码 /bin/bash——安卓没有该路径（记忆里的 ABI/工具坑）。
  */
-export function spawnTerminalSession(cwd: string, dataDir: string, platform?: string): TerminalSession {
+export function spawnTerminalSession(cwd: string, dataDir: string, platform?: string, maxSessions: number = 0): TerminalSession | null {
+  // 上限在会话内核侧原子检查：即便调用方（serve 路由）的检查与 spawn 之间未来
+  // 引入 await，也不会被并发请求绕过（当前二者均同步，本检查是防御性加固）。
+  if (maxSessions > 0 && __termSessions.size >= maxSessions) return null
   const wp = wrapperPath(dataDir)
   let proc: cp.ChildProcess
   if (platform === 'win32') {
     // Windows：PowerShell 交互会话（参数数组，无字符串拼接）
     proc = cp.spawn('powershell.exe', ['-NoExit', '-NoProfile'], { cwd, env: { ...process.env as Record<string, string>, TERM: 'dumb' }, stdio: ['pipe', 'pipe', 'pipe'] })
   } else {
+    // wrapper 内容完全静态，多会话并发写同一路径只可能产生相同的字节流——
+    // 但仍可能让某个 sh 读到「写一半」的文件。用「存在即复用」避免并发覆盖：
+    // 首次写入用 'wx'（独占创建），后来者见 EEXIST 直接复用先写好的完整文件。
+    // 写失败/残留半文件则回退直连 sh -i（参数数组 spawn，无用户输入拼接）。
+    const wrapperBody = [
+      '#!/bin/sh',
+      '# 巨天agent 远程终端 wrapper（静态内容，由 serve 写入；勿手改）',
+      "export PS1='jt> '",
+      'exec sh -i',
+      '',
+    ].join('\n')
     try {
-      fs.writeFileSync(wp, [
-        '#!/bin/sh',
-        '# 巨天agent 远程终端 wrapper（静态内容，由 serve 写入；勿手改）',
-        "export PS1='jt> '",
-        'exec sh -i',
-        '',
-      ].join('\n'), { mode: 0o755 })
-    } catch { /* 写盘失败则 wrapper 缺失，下方回退直连 sh（参数数组 spawn） */ }
+      fs.writeFileSync(wp, wrapperBody, { mode: 0o755, flag: 'wx' })
+    } catch (e) {
+      // EEXIST = 已由并发会话写好，直接复用；其它错误（目录不存在/只读）才回退
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') {
+        // 半文件/旧版本残留：内容不完整时尝试重写一次（'w'），仍失败才回退
+        try {
+          if (fs.existsSync(wp) && fs.readFileSync(wp, 'utf-8') !== wrapperBody) {
+            fs.writeFileSync(wp, wrapperBody, { mode: 0o755 })
+          }
+        } catch {}
+      }
+    }
     const useWrapper = fs.existsSync(wp)
     proc = useWrapper
       ? cp.spawn('sh', [wp], { cwd, env: { ...process.env as Record<string, string>, TERM: 'dumb' }, stdio: ['pipe', 'pipe', 'pipe'] })
@@ -84,6 +102,11 @@ export function spawnTerminalSession(cwd: string, dataDir: string, platform?: st
   __termSessions.set(id, sess)
   if (proc.stdout) proc.stdout.on('data', (c) => terminalPush(sess, c))
   if (proc.stderr) proc.stderr.on('data', (c) => terminalPush(sess, c))
+  // spawn 失败（sh/powershell 不存在）会发 'error'；无监听器的 error 事件是
+  // 未处理异常，会打挂整个 serve 进程。捕获后按退出处理，让 SSE 订阅端收到 exit。
+  proc.on('error', (e) => {
+    try { terminalPush(sess, `\n[spawn error] ${e.message}\n`) } catch {}
+  })
   proc.on('close', () => {
     sess.closed = true
     for (const r of sess.streams) {
