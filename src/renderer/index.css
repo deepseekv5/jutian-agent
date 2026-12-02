@@ -1216,6 +1216,10 @@ input:focus, textarea:focus, select:focus { animation: jt-focus-ring .24s var(--
 .jt-count-pop { animation: jt-count .38s var(--jt-spring) both; }
 @keyframes jt-count { from { transform: scale(.82); opacity: .5 } to { transform: scale(1); opacity: 1 } }
 
+/* 子代理执行状态点：呼吸脉动（v18.9.14 补——SubAgentTracker 此前引用的
+   keyframes 从未定义，running 状态的绿点实际不动） */
+@keyframes jt-pulse { 0%, 100% { opacity: 1; transform: scale(1) } 50% { opacity: .4; transform: scale(.78) } }
+
 /* 发送键：hover 箭头微移，点击缩放回弹 */
 .composer-dock button[aria-label*="发送"], .composer-dock button svg + span { transition: transform var(--jt-t-fast) var(--jt-spring) !important; }
 

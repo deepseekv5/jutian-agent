@@ -17,6 +17,8 @@ type ConnState = 'precheck' | 'unpaired' | 'vnc-off' | 'need-password' | 'connec
 export default function RemoteDesk() {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const rfbRef = useRef<any>(null)
+  // 重连定时器句柄：双击「重连」只保留最后一个 connect（配合 doConnect 断旧，双保险）
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [state, setState] = useState<ConnState>('precheck')
   const [scale, setScale] = useState(true)
   const [notice, setNotice] = useState('')
@@ -73,6 +75,11 @@ export default function RemoteDesk() {
     try {
       const target = hostRef.current
       if (!target) return
+      // v18.9.14：防双实例——快速双击「重连」会排两个 setTimeout(connect)，
+      // 各自 new RFB 且 rfbRef 只记最后一个，先建的实例泄漏在 container 上
+      // （双画面/双 WS 并存）。新建前必断旧。
+      try { rfbRef.current?.disconnect() } catch {}
+      rfbRef.current = null
       const rfb = new RFB(target, wsUrl, {
         shared: true,
         // 凭据走 URL token 已过 serve 门卫；VNC 认证（macOS 屏幕共享密码）由 RFB 弹窗处理
@@ -106,7 +113,11 @@ export default function RemoteDesk() {
 
   useEffect(() => {
     connect()
-    return () => { try { rfbRef.current?.disconnect() } catch {} rfbRef.current = null }
+    return () => {
+      if (reconnectTimerRef.current) { clearTimeout(reconnectTimerRef.current); reconnectTimerRef.current = null }
+      try { rfbRef.current?.disconnect() } catch {}
+      rfbRef.current = null
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -131,7 +142,11 @@ export default function RemoteDesk() {
         <button onClick={() => setScale(v => !v)} className="h-8 px-3 rounded-lg text-[12px]" style={{ border: '1px solid rgba(255,255,255,.16)' }}>
           {scale ? '实际像素' : '自适应缩放'}
         </button>
-        {state !== 'unpaired' && btn('重连', () => { try { rfbRef.current?.disconnect() } catch {}; setTimeout(connect, 200) })}
+        {state !== 'unpaired' && btn('重连', () => {
+          try { rfbRef.current?.disconnect() } catch {}
+          if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current)
+          reconnectTimerRef.current = setTimeout(connect, 200)
+        })}
         {btn('退出', () => { history.replaceState(null, '', location.pathname + location.search); window.dispatchEvent(new Event('hashchange')) })}
       </div>
       <div className="flex-1 relative min-h-0" style={{ background: '#000' }}>
