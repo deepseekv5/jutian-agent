@@ -897,16 +897,34 @@ export class DeviceHub {
     return path.join(dir, PEERS_FILE)
   }
 
-  /** 读盘（与 serve.ts loadJson 同款容错：文件缺失/损坏一律回空表，不抛） */
+  /** 读盘（与 serve.ts loadJson 同款容错：文件缺失回空表，不抛）。
+   *  v18.9.14：损坏文件不再静默回 []——先改名备份（peers.json.corrupt-时间戳）
+   *  再回空表。此前坏文件被当空表，下一次 savePeers 就把「空表+新条目」写回去，
+   *  旧互联记录（含 token）被真删且无从恢复；备份后至少可人工找回。 */
   private loadPeers(): PeerEntry[] {
-    try { return peersSanitize(JSON.parse(fs.readFileSync(this.peersPath(), "utf-8")).items); } catch { return [] }
+    const p = this.peersPath()
+    try {
+      return peersSanitize(JSON.parse(fs.readFileSync(p, "utf-8")).items)
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        try { fs.renameSync(p, `${p}.corrupt-${Date.now()}`) } catch { /* 备份失败也继续，至少不抛 */ }
+      }
+      return []
+    }
   }
 
-  /** 写盘（与 serve.ts saveJson 同款：pretty JSON；token 明文，口径见 peers.json 文件头注释） */
+  /** 写盘（与 serve.ts saveJson 同款：pretty JSON；token 明文，口径见 peers.json 文件头注释）。
+   *  v18.9.14：原子写——先写 .tmp 再 rename。此前直接 writeFileSync 截断重写，
+   *  写一半断电/磁盘满会留下半截 JSON（下次 loadPeers 判损坏丢全表）。
+   *  进程内并发无需锁：load→save 是同步调用链，Node 单线程下天然串行；
+   *  跨进程（双 serve 实例共享数据目录）低频且可凭配对码恢复，不引入文件锁。 */
   private savePeers(items: PeerEntry[]): void {
     try {
-      fs.mkdirSync(path.dirname(this.peersPath()), { recursive: true })
-      fs.writeFileSync(this.peersPath(), JSON.stringify({ items }, null, 2), "utf-8")
+      const p = this.peersPath()
+      fs.mkdirSync(path.dirname(p), { recursive: true })
+      const tmp = `${p}.tmp-${process.pid}`
+      fs.writeFileSync(tmp, JSON.stringify({ items }, null, 2), "utf-8")
+      fs.renameSync(tmp, p)
     } catch { /* 落盘失败不影响内存态，下次操作重试 */ }
   }
 

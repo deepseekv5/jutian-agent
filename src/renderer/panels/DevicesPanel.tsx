@@ -265,6 +265,8 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
   // 配对码错误走独立 state：此前混进全局 err，5s 轮询 info 成功即被 setErr(null)
   // 清掉——用户看到的是永久「获取配对码…」而无任何提示（实测 401 场景复现）。
   const [codeErr, setCodeErr] = useState<{ zh: string; en: string; detail: string } | null>(null)
+  // info.pairCode.active 连续 false 的轮数——首屏快照竞态过滤（见 load 内注释）
+  const [activeFalseStreak, setActiveFalseStreak] = useState(0)
   const refreshPairCode = useCallback(async () => {
     if (pairRefreshingRef.current) return
     pairRefreshingRef.current = true
@@ -299,6 +301,10 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
     if (infoR.status === 'fulfilled') {
       setInfo(infoR.value)
       setErr(null)
+      // 「配对码未激活」黄提示需要连续两轮确认：首屏时 info 快照可能比
+      // pair-code 响应旧（码还没生成 → active=false），单轮就报会误警（实测）。
+      if (infoR.value?.pairCode?.active === false) setActiveFalseStreak((s) => s + 1)
+      else setActiveFalseStreak(0)
     } else if (infoR.reason) {
       setErr(friendlyErr(infoR.reason))
     }
@@ -745,7 +751,7 @@ export default function DevicesPanel({ onClose }: { onClose: () => void }) {
                     {pairCode && secBtn(t('复制配对码', 'Copy code'), () => copy(pairCode.code, 'code'))}
                     {secBtn(t('刷新', 'Renew'), () => refreshPairCode(), { title: t('立即换一个新配对码', 'Issue a fresh code now') })}
                   </div>
-                  {info.pairCode && info.pairCode.active === false && pairCode && (
+                  {info.pairCode && info.pairCode.active === false && activeFalseStreak >= 2 && pairCode && (
                     <div className="text-[10px]" style={{ color: '#f59e0b' }}>
                       {t('服务端报告配对码未激活，建议点「刷新」重取', 'Server reports the code inactive — renew recommended')}
                     </div>
