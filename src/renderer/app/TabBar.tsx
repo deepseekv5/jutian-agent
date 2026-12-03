@@ -73,7 +73,11 @@ export function registerExtMeta(type: string, label: string, icon?: string) {
 export function unregisterExtMeta(type: string) { delete PAGE_META[type] }
 export function getAllExtMetaKeys(): string[] { return Object.keys(PAGE_META).filter(k => k.startsWith('ext:')) }
 
-export const SINGLE_INSTANCE: PageType[] = ['ppt', 'outputs', 'skills', 'code', 'extensions', 'harness', 'memory', 'tasks', 'qqbot', 'settings', 'about', 'call', 'kb', 'diary', 'employees', 'plugins', 'newtab', 'freemodels', 'persona', 'legal', 'research', 'docs', 'gongwen']
+// 单实例标签：重复点击聚焦已开的那个，不再堆积副本。
+// v18.9.15 补漏：devices（实测连点 4 次堆出 4 个多设备标签）与一批无
+// per-instance 上下文的纯功能面板——它们与 ppt/settings 同性质，多开无意义。
+// files/terminal 刻意不在此列（多文件视图/多 shell 有真实多开场景）。
+export const SINGLE_INSTANCE: PageType[] = ['ppt', 'outputs', 'skills', 'code', 'extensions', 'harness', 'memory', 'tasks', 'qqbot', 'settings', 'about', 'call', 'kb', 'diary', 'employees', 'plugins', 'newtab', 'freemodels', 'persona', 'legal', 'research', 'docs', 'gongwen', 'devices', 'templates', 'workflow', 'snippets', 'usage', 'diagnostics', 'shortcuts', 'export', 'backup', 'todos', 'compare', 'missions']
 
 interface Props {
   tabs: WorkTab[]
@@ -101,6 +105,12 @@ export default function TabBar({ tabs, activeTabId, onSelect, onClose, onOpenTyp
     window.addEventListener('ambient-changed', h)
     return () => window.removeEventListener('ambient-changed', h)
   }, [])
+  // v18.9.15：激活的标签滚入视野——标签多时新开的 tab 常被挤出可视区
+  // （实测堆积后连「+新建标签页」都点不到），切换/新开后自动跟上。
+  useEffect(() => {
+    const el = document.querySelector('.tab-strip [data-active="1"]')
+    el?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [activeTabId, tabs.length])
   return (
     <div className="jt-in-top h-10 flex items-center shrink-0 border-b px-2 gap-1 glass titlebar-drag" style={{ borderColor: c.border, paddingLeft: isMac && !isMobile ? 14 : 8 }}>
       {/* 手机：会话抽屉入口 */}
@@ -124,6 +134,7 @@ export default function TabBar({ tabs, activeTabId, onSelect, onClose, onOpenTyp
               onClick={() => onSelect(tab.id)}
               onMouseDown={e => { if (e.button === 1) { e.preventDefault(); onClose(tab.id) } }}
               onAuxClick={e => { if (e.button === 1) { e.preventDefault(); onClose(tab.id) } }}
+              data-active={active ? '1' : undefined}
               title={`${tab.title}${tabs.length > 1 ? '（中键关闭）' : ''}`}
               className="group relative flex items-center gap-2 px-2.5 h-7 rounded-lg cursor-pointer transition-colors shrink-0 max-w-[148px] titlebar-nodrag"
               style={{

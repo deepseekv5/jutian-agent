@@ -119,13 +119,26 @@ export default function GroupChatTab({ groupId, settings, onClose }: {
     ].filter(Boolean).join('\n')
 
     const history = buildGroupHistory(base)
+    // v18.9.15：onDelta 50ms 批量（useChat scheduleFlush 同款）——此前每个
+    // payload 一次 setSpeaking，flush 保留 emp.id 守卫（说话人可能已切换）；
+    // 结束时缓冲取消（最终文本已进 msgs）。
+    let dBuf = ''
+    let dTimer: ReturnType<typeof setTimeout> | null = null
+    const flushDelta = () => {
+      dTimer = null
+      const t = dBuf; dBuf = ''
+      if (t) setSpeaking(s => (s && s.emp.id === emp.id ? { ...s, text: s.text + t } : s))
+    }
     try {
       const r = await runAgent({
         settings: { ...settings, model: emp.model || settings.model },
         system: buildAgentSystemPrompt(emp, settings, extra),
         history,
         signal: ctrl.signal,
-        onDelta: d => setSpeaking(s => (s && s.emp.id === emp.id ? { ...s, text: s.text + d } : s)),
+        onDelta: d => {
+          dBuf += d
+          if (!dTimer) dTimer = setTimeout(flushDelta, 50)
+        },
         onTool: t => setSpeaking(s => (s && s.emp.id === emp.id ? { ...s, tools: [...s.tools, t] } : s)),
       })
       lastReplyRef.current.set(emp.id, r.text || '')
@@ -136,6 +149,7 @@ export default function GroupChatTab({ groupId, settings, onClose }: {
       }])
       if (r.error) setError(r.error)
     } finally {
+      if (dTimer) { clearTimeout(dTimer); dTimer = null }
       done.add(emp.id)
       setQueue(q => q.filter(id => id !== emp.id))
     }

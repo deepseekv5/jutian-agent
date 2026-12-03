@@ -45,11 +45,9 @@ export default function NotificationCenter() {
     window.addEventListener('app-notice', h)
     return () => window.removeEventListener('app-notice', h)
   }, [open])
-  // 服务端通知轮询（定时任务完成 / 手机接入）
-  useEffect(() => {
-    const iv = setInterval(() => mergeServerNotices(), 60000)
-    return () => clearInterval(iv)
-  }, [])
+  // v18.9.15：删掉这里原有的第二个 60s 轮询——useNoticeBadge（本组件开头就调了）
+  // 内部已挂同一个 mergeServerNotices 轮询，双挂导致 /api/notices 每分钟打 2 次、
+  // localStorage 写两遍；打开面板时上面的 open-effect 仍会即时拉一次。
 
   useEffect(() => {
     if (!open) return

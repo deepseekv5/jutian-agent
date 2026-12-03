@@ -11,6 +11,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTheme } from '../hooks/useTheme'
 import { useLanguage } from '../hooks/useLanguage'
 import { fetchCompat } from '../../shared/apiClient'
+import { ssePayloads } from '../../shared/sse'
 import { effectiveApiKey } from '../store/storage'
 import { freeModels, warmFreeModels } from './modelList'
 import type { Settings } from '../types'
@@ -46,32 +47,22 @@ async function streamOne(
     signal,
   })
   const start = Date.now()
-  // 流式读取 SSE
-  const reader = r.body?.getReader()
-  if (!reader) throw new Error('无可读流')
-  const dec = new TextDecoder()
-  let buf = ''
+  // 流式读取 SSE —— v18.9.15：改走 shared/sse.ts（此前手写解析强制 "data: " 带
+  // 空格，上游发 "data:{…}" 无空格时整个面板静默零输出；ssePayloads 兼容两种
+  // 写法、跳过注释/心跳、支持多行事件与 EOF 刷洗，全站第 7 处漏网已收敛）。
+  if (!r.body) throw new Error('无可读流')
   let full = ''
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buf += dec.decode(value, { stream: true })
-    const lines = buf.split('\n')
-    buf = lines.pop() || ''
-    for (const ln of lines) {
-      if (!ln.startsWith('data: ')) continue
-      const payload = ln.slice(6).trim()
-      if (payload === '[DONE]') continue
-      try {
-        const j = JSON.parse(payload)
-        const d = j?.choices?.[0]?.delta?.content
-        if (typeof d === 'string' && d) {
-          const ttfb = full ? undefined : Date.now() - start
-          full += d
-          onDelta(full, ttfb)
-        }
-      } catch { /* 跳过不完整的行 */ }
-    }
+  for await (const payload of ssePayloads(r.body)) {
+    if (payload === '[DONE]') continue
+    try {
+      const j = JSON.parse(payload)
+      const d = j?.choices?.[0]?.delta?.content
+      if (typeof d === 'string' && d) {
+        const ttfb = full ? undefined : Date.now() - start
+        full += d
+        onDelta(full, ttfb)
+      }
+    } catch { /* 跳过不完整的行 */ }
   }
   return full
 }

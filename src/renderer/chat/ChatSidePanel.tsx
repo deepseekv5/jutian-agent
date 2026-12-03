@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useCallback, useMemo, memo, lazy, Suspense} from 'react'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
+// v18.9.15：三件套改走 mdLoader 懒加载（ChatSidePanel 在首屏静态链上，
+// 原静态 import 会把 vendor-markdown 342KB 拖进首屏 modulepreload）
+import { useMdMods } from './mdLoader'
 import { useTheme } from '../hooks/useTheme'
 import { useLanguage } from '../hooks/useLanguage'
 import TerminalPanel from '../code/TerminalPanel'
@@ -366,6 +367,16 @@ function FilesPane({ workDir }: { workDir: string }) {
 }
 
 // ─── 辅助对话：轻量独立小助手（不走主对话，不写库）───
+// v18.9.15：markdown 渲染 memo 化（照 MessageBubble 的 MdInner 先例）——流式期间
+// 每 50ms 刷新一次消息数组，未 memo 时侧栏全部历史消息的 ReactMarkdown 都会
+// 重跑 remark/rehype 解析；children 是字符串，内容不变即跳过（只解析流式那条）。
+const SideMd = memo(function SideMd({ children }: { children: string }) {
+  // v18.9.15：三件套懒加载未就绪时先出纯文本（本地 ~15ms 后自动补渲染）
+  const mods = useMdMods()
+  if (!mods) return <span style={{ whiteSpace: 'pre-wrap' }}>{children}</span>
+  const RM = mods.ReactMarkdown
+  return <RM remarkPlugins={[mods.remarkGfm]}>{children}</RM>
+})
 function AssistantChat({ settings, workDir }: { settings: Settings; workDir: string }) {
   const { c } = useTheme()
   const [msgs, setMsgs] = useState<{ role: 'user' | 'assistant'; content: string }[]>([])
@@ -376,7 +387,9 @@ function AssistantChat({ settings, workDir }: { settings: Settings; workDir: str
   const abortRef = useRef<AbortController | null>(null)
   const stop = () => { abortRef.current?.abort(); abortRef.current = null; setBusy(false) }
 
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [msgs])
+  // v18.9.15：smooth 在每次流式刷新时重启动画（v14.11.5 ChatView 同款坑，
+  // 表现为滚动抖动）——改 'auto' 即时定位
+  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'auto' }) }, [msgs])
 
   const send = useCallback(async () => {
     const text = input.trim()
@@ -389,6 +402,10 @@ function AssistantChat({ settings, workDir }: { settings: Settings; workDir: str
     abortRef.current = ac
     const reply = { role: 'assistant' as const, content: '' }
     setMsgs([...next, reply])
+    // v18.9.15：50ms 批量刷新（useChat scheduleFlush 同款）——此前每个 token
+    // 一次 setMsgs 全量重渲染；catch 先取消挂起的刷新，防止覆盖错误/停止提示。
+    let flushTimer: ReturnType<typeof setTimeout> | null = null
+    const cancelFlush = () => { if (flushTimer) { clearTimeout(flushTimer); flushTimer = null } }
     try {
       const res = await fetchCompat('/api/llm-proxy', {
         method: 'POST',
@@ -413,14 +430,23 @@ function AssistantChat({ settings, workDir }: { settings: Settings; workDir: str
         const piece = String(delta?.content || delta?.reasoning_content || '')
         if (piece) {
           reply.content += piece
-          setMsgs(prev => [...prev.slice(0, -1), { ...reply }])
+          if (!flushTimer) {
+            flushTimer = setTimeout(() => {
+              flushTimer = null
+              setMsgs(prev => [...prev.slice(0, -1), { ...reply }])
+            }, 50)
+          }
         }
       }
-      if (!reply.content.trim()) setMsgs(prev => [...prev.slice(0, -1), { role: 'assistant', content: '（无回复）' }])
+      cancelFlush()
+      if (reply.content.trim()) setMsgs(prev => [...prev.slice(0, -1), { ...reply }])
+      else setMsgs(prev => [...prev.slice(0, -1), { role: 'assistant', content: '（无回复）' }])
     } catch (e: any) {
+      cancelFlush()
       const stopped = e?.name === 'AbortError' || abortRef.current?.signal.aborted || String(e?.message || '').includes('取消')
       if (stopped) {
         if (!reply.content.trim()) setMsgs(prev => prev.slice(0, -1))
+        else setMsgs(prev => [...prev.slice(0, -1), { ...reply }])
       } else {
         setMsgs(prev => [...prev.slice(0, -1), { role: 'assistant', content: `错误: ${e.message}` }])
       }
@@ -455,7 +481,7 @@ function AssistantChat({ settings, workDir }: { settings: Settings; workDir: str
                 ? { background: c.bgInput, color: c.text }
                 : { background: 'transparent', border: `1px solid ${c.borderLight}`, color: c.textSecondary }}>
               {m.role === 'assistant' ? (
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.content}</ReactMarkdown>
+                <SideMd>{m.content}</SideMd>
               ) : m.content}
               {/* v16.4.0：hover 复制 */}
               {m.role === 'assistant' && m.content && !busy && (

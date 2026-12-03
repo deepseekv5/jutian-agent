@@ -298,11 +298,19 @@ try {
 // ─── 构建产物新鲜度（v17.0.5）：防「改了 .ts 忘了 build:server」——
 // grokBridge 实测踩过：esbuild 链中途失败/忘记重编，serve 加载旧 .cjs 行为错乱。
 // 检查 serve.cjs 与全部 shared 旁加载产物的 mtime 是否晚于其 .ts 源文件。
-section('构建产物新鲜度(serve.cjs / shared *.cjs)')
+section('构建产物新鲜度(serve.cjs / src/server+shared *.cjs)')
 try {
   const pairs = [
     ['src/server/serve.ts', 'serve.cjs'],
   ]
+  // v18.9.15：src/server 的旁加载产物同样要查——devicesHub.cjs 曾在 HEAD 里
+  // 落后其 .ts 一整版（v18.9.14 特性只进了 .ts 没进 .cjs）：patch 走 copyDir(src/server)
+  // 直接拷产物，忘 build:server 就把陈旧代码打进 asar；而 CI 的 check 先重编再验，
+  // 门禁恒绿抓不到这个漂移。
+  const serverDir = path.join(ROOT, 'src/server')
+  for (const f of fs.readdirSync(serverDir)) {
+    if (f.endsWith('.cjs')) pairs.push(['src/server/' + f.replace(/\.cjs$/, '.ts'), 'src/server/' + f])
+  }
   const sharedDir = path.join(ROOT, 'src/shared')
   for (const f of fs.readdirSync(sharedDir)) {
     if (f.endsWith('.cjs')) pairs.push(['src/shared/' + f.replace(/\.cjs$/, '.ts'), 'src/shared/' + f])

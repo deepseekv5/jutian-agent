@@ -24,6 +24,12 @@ export default function TerminalPage() {
   const sessRef = useRef<{ id: string; offset: number; es: EventSource | null } | null>(null)
   const [state, setState] = useState<ConnState>('connecting')
   const [msg, setMsg] = useState('')
+  // v18.9.15：挂载 effect（deps=[]）闭包里的 state 永远是首帧值——4 分钟保活
+  // 心跳的 state==='ready' 条件恒假（心跳从未发出，服务端 30 分钟空闲必回收，
+  // 客户端徽标却还显示「已连接」）；断线也永不回退状态；每个 chunk 还在重复
+  // setState('ready')。用 ref 镜像最新值供闭包读取。
+  const stateRef = useRef<ConnState>('connecting')
+  useEffect(() => { stateRef.current = state }, [state])
 
   const qs = useCallback(() => {
     const token = storedUiToken()
@@ -111,13 +117,13 @@ export default function TerminalPage() {
       es.onmessage = (ev) => {
         let d: any = null
         try { d = JSON.parse(ev.data) } catch { return }
-        if (d.type === 'data') { s.offset = Number(d.offset) || s.offset; write(String(d.chunk || '')); if (state !== 'ready') { setState('ready'); setMsg('') } }
+        if (d.type === 'data') { s.offset = Number(d.offset) || s.offset; write(String(d.chunk || '')); if (stateRef.current !== 'ready') { setState('ready'); setMsg('') } }
         else if (d.type === 'exit') { setState('closed'); setMsg('会话已结束（shell 退出）'); try { es?.close() } catch {} }
       }
       es.onerror = () => {
         if (disposed) return
         try { es?.close() } catch {}
-        if (state === 'ready') setState('connecting')
+        if (stateRef.current === 'ready') setState('connecting')
         if (!retry) retry = setTimeout(() => { retry = null; connectStream() }, 3000)
       }
     }
@@ -125,9 +131,10 @@ export default function TerminalPage() {
     // PTY 尺寸初始化（首帧渲染后）
     setTimeout(() => onResize(), 300)
     // 空闲保活：每 4 分钟发一个零影响心跳（防 serve 空闲回收/代理断流）
+    // v18.9.15：条件读 stateRef（原读冻结的 state 恒为首帧 connecting，心跳从未发出）
     idleTimer = setInterval(() => {
       const s = sessRef.current
-      if (s && state === 'ready') {
+      if (s && stateRef.current === 'ready') {
         fetch(`/api/terminal/${s.id}/write${qs()}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: '' }) }).catch(() => {})
       }
     }, 240000)

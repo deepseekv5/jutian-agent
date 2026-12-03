@@ -334,6 +334,24 @@ function MessageInput({ onSend, onOpenResearch, planMode, onTogglePlanMode, disa
   const baseTextRef = useRef('')
   const finalTextRef = useRef('')
 
+  // v18.9.15：卸载即释放麦克风——此前监听中关掉聊天标签页，服务端 STT 的
+  // stream/AudioContext/rAF 只靠 60s 超时兜底（麦克风最长多开 60s、音量循环
+  // 空转），浏览器 STT 的 recognition 也只在手动 toggle 时停。
+  // 只释放不发送：卸载=放弃本次口述，不发半截音频。
+  useEffect(() => () => {
+    try { speechRef.current?.stop() } catch { /* 已停止 */ }
+    const rec = mediaRecorderRef.current
+    if (rec) {
+      try { clearTimeout(rec._timeout) } catch { /* 无超时 */ }
+      try {
+        rec.processor?.disconnect(); rec.source?.disconnect()
+        void rec.audioCtx?.close?.()
+        rec.stream?.getTracks?.().forEach((t: MediaStreamTrack) => t.stop())
+      } catch { /* 已释放 */ }
+      stopVolumeMeter()
+    }
+  }, [stopVolumeMeter])
+
   const browserSttCtor = () => (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
 
   const startBrowserSTT = useCallback((): boolean => {

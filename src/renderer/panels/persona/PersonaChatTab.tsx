@@ -193,14 +193,29 @@ export default function PersonaChatTab({ settings, onClose }: { settings: Settin
       return
     }
 
+    // v18.9.15：流式 50ms 批量 flush（useChat scheduleFlush 同款）——onDelta/
+    // onThinking 此前每个 payload 一次 setState，滚动 effect（依赖 streamText）与
+    // ReactMarkdown 全量重解析跟着每 token 触发（累积全文 O(n²)）。缓冲先攒着，
+    // 50ms 合并写一次；成功路径丢弃缓冲（完整回复已进 msgs），错误路径补写剩余。
+    let sBuf = { text: '', think: '' }
+    let sTimer: ReturnType<typeof setTimeout> | null = null
+    const flushStream = () => {
+      if (sTimer) { clearTimeout(sTimer); sTimer = null }
+      if (sBuf.text) { const t = sBuf.text; sBuf.text = ''; setStreamText(prev => prev + t) }
+      if (sBuf.think) { const t = sBuf.think; sBuf.think = ''; setStreamThinking(prev => prev + t) }
+    }
+    const cancelStream = () => {
+      if (sTimer) { clearTimeout(sTimer); sTimer = null }
+      sBuf = { text: '', think: '' }
+    }
     try {
       const res = await sendPersonaTurn(active, memories, base, text, identity, {
         apiBaseUrl: settings.apiBaseUrl, apiKey: settings.apiKey, model: settings.model,
       }, {
         signal: ctrl.signal,
         onTiming: (ms) => setThinkingMs(ms),
-        onDelta: (chunk) => setStreamText(prev => prev + chunk),
-        onThinking: (chunk) => setStreamThinking(prev => prev + chunk),
+        onDelta: (chunk) => { sBuf.text += chunk; if (!sTimer) sTimer = setTimeout(flushStream, 50) },
+        onThinking: (chunk) => { sBuf.think += chunk; if (!sTimer) sTimer = setTimeout(flushStream, 50) },
       })
       const reply = res.msgs[res.msgs.length - 1]
       if (res.notice) setNotice(res.notice)
@@ -209,9 +224,11 @@ export default function PersonaChatTab({ settings, onClose }: { settings: Settin
       if (reply.memorySaved?.length) {
         loadMemories(active.id).then(m => setMemories(m))
       }
+      cancelStream()
       setStreamText('')
       if (reply.role === 'assistant') saveMessage(active.id, reply)
     } finally {
+      flushStream()
       setBusy(false)
       abortRef.current = null
     }

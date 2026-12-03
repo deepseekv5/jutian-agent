@@ -126,9 +126,38 @@ async function main() {
     // 但 v18.8.1 登记清单时该模块只用于 Edge TTS（已被 bundle），不在清单里。
     // 补丁包漏了 ws → Electron 里连远程桌面时 MODULE_NOT_FOUND → WS 桥挂掉。
     'ws',
+    // v18.9.15：better-sqlite3 的 package.json/lib 曾被 v16.5.1「空占位自愈」
+    // 烤成 0 字节并随每次 patch 永久化 → require 解析失败 → 应用静默降级 JSON
+    // 文件存储（对话/知识库变慢，且与本机 data.db 数据割裂）。登记为必拷项，
+    // 每轮 patch 从 ROOT 覆盖还原。
+    'better-sqlite3',
   ]
   for (const pkg of RUNTIME_NODE_MODULES) {
     copyDir(path.join(ROOT, 'node_modules', pkg), path.join(cur, 'node_modules', pkg))
+  }
+  // v18.9.15：通用 0 字节兜底自愈——extract 出来的空文件，凡 ROOT 同路径有真实
+  // 内容就覆盖还原（上面清单是显式登记，这里防以后别的包再犯）。ROOT 也为空的
+  // 合法空文件不受影响。只扫 node_modules（历史损坏只发生在那里）。
+  {
+    const nmRoot = path.join(ROOT, 'node_modules')
+    const nmCur = path.join(cur, 'node_modules')
+    let healed = 0
+    const walkZero = (dir) => {
+      let entries
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
+      for (const e of entries) {
+        const abs = path.join(dir, e.name)
+        if (e.isDirectory()) { walkZero(abs); continue }
+        if (!e.isFile()) continue
+        try {
+          if (fs.statSync(abs).size !== 0) continue
+          const src = path.join(nmRoot, path.relative(nmCur, abs))
+          if (fs.statSync(src).size > 0) { fs.copyFileSync(src, abs); healed++ }
+        } catch { /* ROOT 没有或读不了 → 跳过 */ }
+      }
+    }
+    walkZero(nmCur)
+    if (healed) log(`已从 ROOT 还原 ${healed} 个 0 字节损坏文件`)
   }
   fs.copyFileSync(path.join(ROOT, 'serve.cjs'), path.join(cur, 'serve.cjs'))
   fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(cur, 'package.json'))
