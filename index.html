@@ -14,7 +14,20 @@
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect width='24' height='24' rx='5.2' fill='%23ffffff'/><g fill='none' stroke='%230d0d0f' stroke-width='2' stroke-linecap='round'><path d='M6.4 8h11.2'/><path d='M17.6 8v8'/><path d='M6.4 16h11.2'/><path d='M6.4 8v8'/><path d='M6.4 12h11.2'/></g></svg>" />
   </head>
   <body>
-    <div id="root"></div>
+    <!-- 静态首绘壳（v18.9.15）：CSS/HTML 一就绪即绘制，抹掉「loading 页跳走 →
+         React 首绘」之间约 400ms 的空白。createRoot().render() 首帧会整体替换
+         #root 子节点，无需手动清理；JS 若挂掉它也会留在原地（比白屏强）。 -->
+    <div id="root">
+      <div id="jt-splash" style="position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#ffffff;color:#0d0d0d;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;-webkit-font-smoothing:antialiased">
+        <div style="font-size:17px;font-weight:600;letter-spacing:.02em">巨天agent</div>
+        <div style="width:6px;height:6px;border-radius:50%;background:#34d399;box-shadow:0 0 8px rgba(52,211,153,.55);animation:jt-splash-breathe 1.6s ease-in-out infinite"></div>
+        <style>
+          @keyframes jt-splash-breathe { 0%,100% { opacity:1; transform:scale(1) } 50% { opacity:.35; transform:scale(.72) } }
+          @media (prefers-color-scheme: dark) { #jt-splash { background:#212121 !important; color:#f5f5f5 !important } }
+          @media (prefers-reduced-motion: reduce) { #jt-splash div:last-of-type { animation:none !important } }
+        </style>
+      </div>
+    </div>
     <script type="module" src="/src/renderer/main.tsx"></script>
   </body>
 </html>

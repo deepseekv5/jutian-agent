@@ -59,13 +59,27 @@ export default function EmployeeChatTab({ empId, settings, onClose }: {
       : '用户在单独和你对话，直接给出你的专业产出。'
 
     const history = buildHistory(next)
+    // v18.9.15：onDelta 50ms 批量（useChat scheduleFlush 同款）——此前每个
+    // payload 一次 setStreamText，AgentMarkdown（已 memo）虽只重解析流式那条，
+    // 频率也从每 token 降到 20/s；结束时完整文本走 setMsgs，缓冲直接取消。
+    let dBuf = ''
+    let dTimer: ReturnType<typeof setTimeout> | null = null
     try {
       const r = await runAgent({
         settings: { ...settings, model: emp.model || settings.model },
         system: buildAgentSystemPrompt(emp, settings, extra),
         history,
         signal: ctrl.signal,
-        onDelta: d => setStreamText(t => t + d),
+        onDelta: d => {
+          dBuf += d
+          if (!dTimer) {
+            dTimer = setTimeout(() => {
+              dTimer = null
+              const t = dBuf; dBuf = ''
+              if (t) setStreamText(prev => prev + t)
+            }, 50)
+          }
+        },
         onTool: t => setStreamTools(prev => [...prev, t]),
       })
       const finalText = (r.text || '').trim()
@@ -76,6 +90,7 @@ export default function EmployeeChatTab({ empId, settings, onClose }: {
       }])
       if (r.error) setError(r.error)
     } finally {
+      if (dTimer) { clearTimeout(dTimer); dTimer = null }
       abortRef.current = null
       setStreamText('')
       setStreamTools([])

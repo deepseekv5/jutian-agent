@@ -144,8 +144,9 @@
         statusEl.textContent = '就绪'
         barEl.style.width = '100%'
         // 必须用主进程给的地址：它带本次启动的访问令牌，
-        // 直接跳 localhost:3211 会被服务的 App-only 门卫拦下
-        setTimeout(() => { window.location.href = appUrl || 'http://localhost:3211' }, 300)
+        // 直接跳 localhost:3211 会被服务的 App-only 门卫拦下。
+        // 120ms 够「就绪」闪现一帧（原 300ms 每次启动白等，v18.9.15 压掉）
+        setTimeout(() => { window.location.href = appUrl || 'http://localhost:3211' }, 120)
       })
       window.electronAPI.onError((msg) => {
         errorMsg.textContent = msg || '服务启动失败'

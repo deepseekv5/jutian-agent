@@ -10,7 +10,7 @@
 const { open: openSqlite } = require('./sqliteShim.cjs')
 const { join } = require('path')
 const { homedir } = require('os')
-const { mkdirSync, existsSync } = require('fs')
+const { mkdirSync, existsSync, readFileSync, renameSync } = require('fs')
 const nodeCrypto = require('crypto')
 
 const DB_DIR = join(homedir(), '.lyclaw')
@@ -425,6 +425,93 @@ function kbClear() {
 }
 function kbDeleteByPath(path) {
   db.prepare('DELETE FROM kb_chunks WHERE path = ?').run(path)
+}
+
+// ─── v18.9.15：降级期 JSON 数据一次性回迁 ───
+// better-sqlite3 曾因 asar 内 package.json 损坏静默降级到 jsondb
+// （~/.lyclaw/data/data.json），期间所有会话/消息/设置只写进 JSON；
+// SQLite 恢复后这些数据不会自动出现（用户看到"对话全丢了"）。
+// 这里按 id 幂等导入（冲突取 updated_at 较新者），成功后把 data.json 改名
+// .migrated-<ts> 防重放；若将来再次降级，jsondb 会开新文件、下次恢复再增量回迁。
+try {
+  const jsonPath = join(DB_DIR, 'data', 'data.json')
+  if (existsSync(jsonPath)) {
+    const J = JSON.parse(readFileSync(jsonPath, 'utf8'))
+    let nS = 0, nM = 0, nSet = 0, nMem = 0, nCp = 0, nOrphan = 0
+    const asStr = (v) => (typeof v === 'string' ? v : v == null ? null : JSON.stringify(v))
+    db.transaction(function () {
+      // 设置：JSON 全量覆盖同名键（降级期的写入一定更新）
+      const insSet = db.prepare('INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+      for (const s of (J.settings || [])) { insSet.run(s.key, String(s.value ?? '')); nSet++ }
+      // 记忆：同上
+      const insMem = db.prepare(`INSERT INTO memories (key,value,created_at,updated_at) VALUES (?,?,?,?)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`)
+      for (const m of (J.memories || [])) { insMem.run(m.key, m.value ?? '', m.updated_at || Date.now(), m.updated_at || Date.now()); nMem++ }
+      // 会话：无则插入；有则仅当 JSON 侧更新时覆盖
+      const qS = db.prepare('SELECT updated_at FROM sessions WHERE id=?')
+      const insS = db.prepare('INSERT INTO sessions (id,title,created_at,updated_at,project) VALUES (?,?,?,?,?)')
+      const updS = db.prepare('UPDATE sessions SET title=?, updated_at=?, project=? WHERE id=?')
+      for (const s of (J.sessions || [])) {
+        const exist = qS.get(s.id)
+        const up = s.updated_at || s.created_at || Date.now()
+        if (!exist) { insS.run(s.id, s.title || '新对话', s.created_at || up, up, s.project || ''); nS++ }
+        else if (up >= (exist.updated_at || 0)) { updS.run(s.title || '新对话', up, s.project || '', s.id); nS++ }
+      }
+      // 消息：只写一次、跨库不会同 id 冲突 → INSERT OR IGNORE；重复回迁安全。
+      // better-sqlite3 默认开 FK——会话已删的孤儿消息（jsondb 里存在 2 条）必须跳过，
+      // 否则 FOREIGN KEY constraint failed 会回滚整个事务（首版实测踩中）。
+      const validSids = new Set((J.sessions || []).map(s => s.id))
+      for (const r of db.prepare('SELECT id FROM sessions').all()) validSids.add(r.id)
+      const insM = db.prepare(`INSERT OR IGNORE INTO messages
+        (id,session_id,role,content,thinking,tool_calls,tool_call_id,swarm,variants,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?)`)
+      for (const m of (J.messages || [])) {
+        if (!m.session_id || !validSids.has(m.session_id)) { nOrphan++; continue }
+        const r = insM.run(m.id, m.session_id, m.role || '', m.content || '',
+          m.thinking || null, asStr(m.tool_calls), m.tool_call_id || null,
+          asStr(m.swarm), asStr(m.variants), m.created_at || Date.now())
+        nM += r.changes
+      }
+      // 代码项目：无则插入，有则取较新
+      const qCp = db.prepare('SELECT updated_at FROM code_projects WHERE id=?')
+      const insCp = db.prepare('INSERT INTO code_projects (id,name,root_path,created_at,updated_at) VALUES (?,?,?,?,?)')
+      const updCp = db.prepare('UPDATE code_projects SET name=?, root_path=?, updated_at=? WHERE id=?')
+      for (const p of (J.codeProjects || [])) {
+        const exist = qCp.get(p.id)
+        if (!exist) { insCp.run(p.id, p.name, p.rootPath, p.created_at || '', p.updated_at || ''); nCp++ }
+        else if (String(p.updated_at || '') > String(exist.updated_at || '')) { updCp.run(p.name, p.rootPath, p.updated_at || '', p.id); nCp++ }
+      }
+      // 知识条目与向量块在主事务外单独导入（见下），避免字段异常连坐回滚核心数据
+    })()
+    // 知识库：独立 try——named 参数遇到未知键会抛错，不能连坐回滚上面的会话/消息
+    try {
+      const kbKeys = ['id', 'title', 'content', 'tags', 'links', 'source', 'notebook', 'pinned', 'icon', 'created_at', 'updated_at']
+      const insE = db.prepare(`INSERT INTO kb_entries (id,title,content,tags,links,source,notebook,pinned,icon,created_at,updated_at)
+        VALUES (@id,@title,@content,@tags,@links,@source,@notebook,@pinned,@icon,@created_at,@updated_at)
+        ON CONFLICT(id) DO UPDATE SET title=@title,content=@content,tags=@tags,links=@links,
+          notebook=@notebook,pinned=@pinned,icon=@icon,updated_at=@updated_at`)
+      for (const e of (J.kbEntries || [])) {
+        const base = { source: 'user', tags: '[]', links: '[]', notebook: '', pinned: 0, icon: '',
+          created_at: new Date().toISOString(), updated_at: new Date().toISOString(), ...e }
+        const p = {}
+        for (const k of kbKeys) if (base[k] !== undefined && base[k] !== null) p[k] = base[k]
+        if (!p.id || !p.title) continue
+        insE.run(p)
+      }
+      // 向量块：先按 path 清掉旧块再插，保证重试幂等
+      const delP = db.prepare('DELETE FROM kb_chunks WHERE path=?')
+      for (const p of [...new Set((J.kbChunks || []).map(c => c.path))]) delP.run(p)
+      const insK = db.prepare('INSERT INTO kb_chunks (path,chunk,vector) VALUES (?,?,?)')
+      for (const c of (J.kbChunks || [])) insK.run(c.path, c.chunk, asStr(c.vector) || '[]')
+    } catch (e2) {
+      console.error('[db] 知识库部分回迁失败（会话/消息/设置已导入）:', e2.message)
+    }
+    console.log(`[db] 降级期 JSON 数据已回迁: ${nS} 会话 / ${nM} 消息 / ${nSet} 设置 / ${nMem} 记忆 / ${nCp} 代码项目${nOrphan ? `（跳过 ${nOrphan} 条孤儿消息）` : ''}`)
+    renameSync(jsonPath, jsonPath + '.migrated-' + Date.now())
+  }
+} catch (e) {
+  // 回迁失败不阻断启动：data.json 原样保留，下次启动重试（全程幂等）
+  console.error('[db] JSON 回迁失败（保留 data.json 下次重试）:', e.message)
 }
 
 module.exports = {

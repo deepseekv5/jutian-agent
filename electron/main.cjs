@@ -19,6 +19,11 @@ const IS_WIN = process.platform === 'win32'
 const PKG_VERSION = (() => { try { return require('../package.json').version } catch (e) { return 'unknown' } })()
 const isDev = !app.isPackaged
 
+// ─── 启动耗时插桩（v18.9.15 性能排查）：与 serve.cjs 的 [boot] 行配对，
+// 拆解「点开应用→窗口可交互」花在 Electron 哪一段。常驻诊断日志。 ───
+const __bootT0 = process.hrtime.bigint()
+const __bootMs = () => (Number(process.hrtime.bigint() - __bootT0) / 1e6).toFixed(0) + 'ms'
+
 // ── 禁用 HTTP 磁盘缓存：本地应用无需缓存，杜绝补丁更新后窗口仍跑旧 JS ──
 app.commandLine.appendSwitch('disable-http-cache')
 const ROOT = isDev ? path.join(__dirname, '..') : path.join(__dirname, '..')
@@ -149,6 +154,7 @@ async function startServer() {
 
   sendStatus('正在清理端口...')
   await killPort(3211)
+  console.log(`[boot] killPort: ${__bootMs()}`)
 
   sendStatus('正在启动核心服务...')
 
@@ -165,6 +171,7 @@ async function startServer() {
   try {
     require(serveJs)
     log('serve.cjs loaded, HTTP server should be starting...')
+    console.log(`[boot] require(serve.cjs): ${__bootMs()}`)
   } catch (e) {
     log(`Failed to load serve.cjs: ${e.message}`)
     throw e
@@ -756,14 +763,17 @@ function installAppTokenHeader() {
 }
 
 app.whenReady().then(async () => {
+  console.log(`[boot] whenReady: ${__bootMs()}`)
   installAppTokenHeader()
   log('巨天agent 启动中...')
   setupMenu()
   setupIPC()
   createWindow()
+  console.log(`[boot] createWindow(loading页): ${__bootMs()}`)
   // v14.9.2：删掉无条件 sleep(500)——waitForServer 本身以 150ms 间隔探测，
   // 这 500ms 纯拖慢每次启动
   await startAll()
+  console.log(`[boot] startAll(服务就绪): ${__bootMs()}`)
 })
 
 app.on('window-all-closed', () => { cleanup(); app.quit() })

@@ -16,6 +16,11 @@ import * as util from 'util'
 import * as os from 'os'
 import * as dns from 'dns'
 
+// ─── 启动耗时插桩（v18.9.15 性能排查）：入口 → createServer → listen 三段打点，
+// 输出 [boot] 行定位「点开应用到接口可用」的 3 秒花在哪一段。保留为常驻诊断日志。 ───
+var __bootT0 = process.hrtime.bigint();
+function __bootMs(): string { return (Number(process.hrtime.bigint() - __bootT0) / 1e6).toFixed(0) + 'ms'; }
+
 var execAsync = util.promisify(cp.execFile);
 
 // ─── 数据目录：统一在 ~/.lyclaw（2026-10 起废弃 ~/.laoyou-agent，启动时自动迁移）───
@@ -3106,15 +3111,18 @@ async function open_path(a) {
   const raw = String(a.path || "").trim();
   if (/^https?:\/\//i.test(raw)) {
     try {
+      // v18.9.15：spawn 的 ENOENT（如 Linux 无 xdg-open）走异步 error 事件，
+      // try/catch 抓不到——无监听即未捕获异常，打挂整个 serve 进程
+      // （v18.9.9 三路 P0 同款教训，open_path 这 5 处是漏网）。
       if (IS_WIN) {
         const cp2 = require("child_process");
-        cp2.spawn("cmd.exe", ["/c", "start", "", raw], { detached: true, stdio: "ignore", env: shellEnv() }).unref();
+        cp2.spawn("cmd.exe", ["/c", "start", "", raw], { detached: true, stdio: "ignore", env: shellEnv() }).on("error", () => {}).unref();
       } else if (process.platform === "darwin") {
         const cp2 = require("child_process");
-        cp2.spawn("open", [raw], { detached: true, stdio: "ignore" }).unref();
+        cp2.spawn("open", [raw], { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
       } else {
         const cp2 = require("child_process");
-        cp2.spawn("xdg-open", [raw], { detached: true, stdio: "ignore" }).unref();
+        cp2.spawn("xdg-open", [raw], { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
       }
       return { success: true, output: `已在系统默认浏览器打开：${raw}` };
     } catch (e) { return { success: false, error: e.message }; }
@@ -3130,10 +3138,10 @@ async function open_path(a) {
     if (IS_WIN) {
       const cp2 = require("child_process");
       // start 是 cmd 内建命令，必须经 cmd /c；空标题位避免路径被当成窗口标题
-      cp2.spawn("cmd.exe", ["/c", "start", "", p], { detached: true, stdio: "ignore", env: shellEnv() }).unref();
+      cp2.spawn("cmd.exe", ["/c", "start", "", p], { detached: true, stdio: "ignore", env: shellEnv() }).on("error", () => {}).unref();
     } else {
       const cp2 = require("child_process");
-      cp2.spawn("open", [p], { detached: true, stdio: "ignore" }).unref();
+      cp2.spawn("open", [p], { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
     }
     return { success: true, output: `已用系统默认程序打开：${p}` };
   } catch (e) {
@@ -3487,6 +3495,9 @@ async function localApiHandler(req, res) {
       if (upstream.body) {
         const reader = upstream.body.getReader();
         for (;;) {
+          // v18.9.15 P0：本地 API 客户端断开即取消内部转发——cancel 会关掉
+          // 回环连接，llm-proxy 侧的 res.close/clientCtl 随之 abort 上游（链式止损）
+          if (res.destroyed) { try { await reader.cancel(); } catch { /* 已结束 */ } break; }
           const { done, value } = await reader.read();
           if (done) break;
           if (__laFirst && value && value.length) {
@@ -3629,6 +3640,7 @@ function __liveFanSessionsChanged(sid) {
 var TERMINAL_HUB = (() => { try { return require("./src/server/terminalHub.cjs"); } catch (e) { console.error("terminalHub.cjs load failed:", e.message); return null; } })();
 
 
+console.log(`[boot] 入口→createServer: ${__bootMs()}`);
 const httpServer = http.createServer(async (req, res) => {
   if (req.method === "OPTIONS") {
     const c = corsHeaders(req);
@@ -4688,13 +4700,25 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
           : /\/openai$/.test(targetBase) ? targetBase : `${targetBase}/chat/completions`;
         console.log(`\u2192 llm-proxy \u2192 ${targetBase}${zen ? " (zen)" : ""}`);
         // v11:主上游连接失败不再抛出 —— 置 null 落入下方接力链（免费链兜底）
+        // ─── v18.9.15 P0：客户端断开必须中止上游 ───
+        // 此前只有 120s 超时：用户点「停止」/关页后 renderer abort fetch、TCP 关闭，
+        // serve 却继续把上游整条流读完（最长 120s 白烧 token/额度），落在空响应
+        // 重试分支还会再发新上游请求。clientCtl 在 res 关闭时 abort，与超时信号合并。
+        const clientCtl = new AbortController();
+        res.on("close", () => clientCtl.abort());
+        // Node 20+/Electron 用 AbortSignal.any 合并；Node 18 无 any 时降级只带超时
+        // （下方流循环的 res.destroyed 检查仍会兜底断开场景）。
+        const linkClient = (signal: AbortSignal) => {
+          try { return (AbortSignal as unknown as { any(s: AbortSignal[]): AbortSignal }).any([signal, clientCtl.signal]); }
+          catch { return signal; }
+        };
         let proxyRes = null;
         try {
           proxyRes = await fetch(upstreamUrl, {
             method: "POST",
             headers: proxyHeaders,
             body: JSON.stringify(bodyData),
-            signal: AbortSignal.timeout(120000),
+            signal: linkClient(AbortSignal.timeout(120000)),
           });
         } catch (e) {
           console.error(`llm-proxy 主上游连接失败: ${e.message}（将尝试免费接力链）`);
@@ -4731,13 +4755,15 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
           const url = /\/openai$/.test(u.base) ? u.base : `${u.base}/chat/completions`;
           const headers = { "Content-Type": "application/json" };
           if (u.key !== "free" && u.key !== "keyless" && u.key) headers["Authorization"] = `Bearer ${u.key}`;
-          return fetch(url, { method: "POST", headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(120000) });
+          return fetch(url, { method: "POST", headers, body: JSON.stringify(payload), signal: linkClient(AbortSignal.timeout(120000)) });
         };
 
         if (!isStreamReq) {
           // 非流式:逐上游尝试,每个上游内保留空响应重试(最多 3 次),耗尽换下一家
           let payload = basePayload;
           for (let ci = 0; ci <= RELAY_CHAIN.length; ci++) {
+            // v18.9.15 P0：客户端已断开就别再换上游/重试了（否则空响应分支继续烧额度）
+            if (res.destroyed) return;
             const u = ci === 0 ? { base: targetBase, key: apiKey, name: "primary" } : RELAY_CHAIN[ci - 1];
             if (ci > 0) { payload = { ...payload, model: u.model }; console.log(`llm-proxy 接力 → ${u.name}`); }
             // 首响复用:ci=0 且主上游首响正常时直接用 proxyRes（连接失败/!ok 均走接力）
@@ -4797,9 +4823,12 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
         res.on("close", () => clearInterval(heartbeat));
         let payload = basePayload;
         for (let ci = 0; ci <= RELAY_CHAIN.length; ci++) {
+          // v18.9.15 P0：客户端断开即收手——不再开新上游/新重试（429 退避等待期间断开同样命中）
+          if (res.destroyed) return;
           const u = ci === 0 ? { base: targetBase, key: apiKey, name: "primary" } : RELAY_CHAIN[ci - 1];
           if (ci > 0) { payload = { ...payload, model: u.model }; console.log(`llm-proxy 流式接力 → ${u.name}`); res.write(`: relay ${u.name}\n\n`); }
           for (let att = 1; att <= (ci === 0 ? 3 : 2); att++) {
+            if (res.destroyed) return;
             let r = null;
             try { r = att === 1 && ci === 0 ? proxyRes : await callOne(u, payload); } catch (e) { break; }
             if (!r || !r.ok) {
@@ -4821,6 +4850,8 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
             const decoder = new TextDecoder();
             let sawContent = false, finishFr = "", tail = "";
             while (true) {
+              // v18.9.15 P0：断开即取消上游 reader 并收手（不再透传、不再接力重试）
+              if (res.destroyed) { try { await reader.cancel(); } catch { /* 上游已结束 */ } return; }
               const { done, value } = await reader.read();
               if (done) break;
               tail += decoder.decode(value, { stream: true });
@@ -8369,6 +8400,7 @@ try {
 } catch (e) { console.error("VNC 桥初始化失败:", e.message); }
 
 httpServer.listen(PORT, () => {
+  console.log(`[boot] 入口→端口就绪: ${__bootMs()}`);
   console.log(`
   \u{1F43E} \u8001\u6538 Agent v2 \u2014 http://localhost:${PORT}
   ${Object.keys(TOOLS).length} tools | \u5355\u8FDB\u7A0B | \u4F4E\u5185\u5B58

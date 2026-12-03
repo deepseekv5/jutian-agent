@@ -1,8 +1,8 @@
 import { useState, useRef, useCallback, useEffect, memo, Fragment, lazy, Suspense, useMemo } from 'react'
 import { isFavorited } from '../store/favorites'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
-import rehypeHighlight from 'rehype-highlight'
+// v18.9.15：react-markdown 三件套改走 mdLoader 懒加载（原静态 import 会把
+// vendor-markdown 342KB 拖进首屏 modulepreload，而首屏不渲染 markdown）
+import { useMdMods } from './mdLoader'
 import type { ToolCall } from '../types'
 import { useTheme } from '../hooks/useTheme'
 import { textForSpeech } from '../utils/tts'
@@ -278,13 +278,17 @@ const MermaidBlock = lazy(() => import('./MermaidBlock'))
 export const MdInner = memo(function MdInner({ text, remark, rehype, link, math }: {
   text: string; remark: any[]; rehype: any[]; link: any; math: boolean
 }) {
+  // v18.9.15：三件套懒加载未就绪时先出纯文本（本地 ~15ms 后自动补渲染）
+  const mods = useMdMods()
+  if (!mods) return <span style={{ whiteSpace: 'pre-wrap' }}>{text}</span>
+  const RM = mods.ReactMarkdown
   return (
-    <ReactMarkdown
+    <RM
       remarkPlugins={remark as any}
       rehypePlugins={rehype as any}
       components={{ a: link, pre: CodeBlock as any, table: TableBlock as any }}>
       {math ? normalizeMathDelimiters(text) : text}
-    </ReactMarkdown>
+    </RM>
   )
 })
 
@@ -500,8 +504,10 @@ const MessageBubble = memo(function MessageBubble({ content, thinking, role, isS
   // KaTeX 公式：只在消息真有公式语法时才懒加载（全局单例，整会话只加载一次）
   const math = useMathPlugins(hasMathSyntax(shownContent) || hasMathSyntax(content || '') || hasMathSyntax(thinking || ''))
   // 性能（v14.9）：插件数组按 hasMath 标志 memo——引用稳定才能让 MdInner 生效
-  const mdRemark = useMemo(() => (math ? [remarkGfm, math.remarkMath] : [remarkGfm]), [math])
-  const mdRehype = useMemo(() => (math ? [rehypeHighlight, math.rehypeKatex] : [rehypeHighlight]), [math])
+  // v18.9.15：插件本体来自 mdLoader（mods 未就绪时为 []，MdInner 同帧切纯文本兜底）
+  const mdMods = useMdMods()
+  const mdRemark = useMemo(() => (!mdMods ? [] : math ? [mdMods.remarkGfm, math.remarkMath] : [mdMods.remarkGfm]), [math, mdMods])
+  const mdRehype = useMemo(() => (!mdMods ? [] : math ? [mdMods.rehypeHighlight, math.rehypeKatex] : [mdMods.rehypeHighlight]), [math, mdMods])
 
   // 消息聚焦阅读模式
   const [focusOpen, setFocusOpen] = useState(false)
@@ -1014,9 +1020,12 @@ const MessageBubble = memo(function MessageBubble({ content, thinking, role, isS
               <button onClick={() => setFocusOpen(false)} className="px-2.5 py-1 rounded-md text-[11.5px]" style={{ background: c.surfaceInput, color: c.textSecondary }}>关闭 (Esc)</button>
             </div>
             <div className="markdown-body" style={{ color: c.text, fontSize: '16px' }}>
-              <ReactMarkdown remarkPlugins={mdRemark as any} rehypePlugins={mdRehype as any} components={{ a: LinkRenderer, pre: CodeBlock as any, table: TableBlock as any }}>
-                {normalizeMathDelimiters(shownContent)}
-              </ReactMarkdown>
+              {mdMods ? (() => {
+                const RM = mdMods.ReactMarkdown
+                return <RM remarkPlugins={mdRemark as any} rehypePlugins={mdRehype as any} components={{ a: LinkRenderer, pre: CodeBlock as any, table: TableBlock as any }}>
+                  {normalizeMathDelimiters(shownContent)}
+                </RM>
+              })() : <span style={{ whiteSpace: 'pre-wrap' }}>{shownContent}</span>}
             </div>
           </div>
         </div>

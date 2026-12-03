@@ -6,7 +6,7 @@
  * - 输入胶囊（@ 成员菜单）
  * - 消息列表（Markdown + 代码块 + 工具调用）
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, memo } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import rehypeHighlight from 'rehype-highlight'
@@ -126,7 +126,10 @@ export function parseMentions(text: string, pool: Employee[]): Employee[] {
 }
 
 /* ─── Markdown 渲染 ─── */
-export function AgentMarkdown({ text }: { text: string }) {
+// v18.9.15：memo 化（照 MessageBubble 的 MdInner 先例）——群聊/员工对话流式期间
+// 状态每次刷新都会重渲染整个列表，历史消息的 markdown 本可跳过重解析；
+// text 是字符串，内容不变即浅比较跳过（只有正在流式那条会重解析）。
+export const AgentMarkdown = memo(function AgentMarkdown({ text }: { text: string }) {
   return (
     <div className="agent-md text-[15.5px] leading-[1.72] break-words" style={{ wordBreak: 'break-word' }}>
       <ReactMarkdown
@@ -171,7 +174,7 @@ export function AgentMarkdown({ text }: { text: string }) {
       </ReactMarkdown>
     </div>
   )
-}
+})
 
 /* ─── 打字指示器 ─── */
 export function TypingDots({ color }: { color?: string }) {

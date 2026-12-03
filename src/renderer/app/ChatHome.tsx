@@ -6,8 +6,9 @@ import { fetchCompat } from '../api'
 import { ssePayloads } from '../../shared/sse'
 import { MdInner } from '../chat/MessageBubble'
 import { useMathPlugins, hasMathSyntax } from '../chat/useMathPlugins'
-import remarkGfm from 'remark-gfm'
-import rehypeHighlight from 'rehype-highlight'
+// v18.9.15：插件三件套改走 mdLoader 懒加载（ChatHome 在首屏静态链上，
+// 原静态 import 会把 vendor-markdown 342KB 拖进首屏 modulepreload）
+import { useMdMods } from '../chat/mdLoader'
 
 /**
  * 主界面独立对话（v16.3.0）：工作台首页的「对话」模式。
@@ -46,7 +47,20 @@ export default function ChatHome() {
   // v16.4.0 大厂标配：停止生成 + 多行输入 + 复制消息
   const abortRef = useRef<AbortController | null>(null)
   const stopGen = () => { abortRef.current?.abort(); abortRef.current = null; setBusy(false) }
-  useEffect(() => { try { localStorage.setItem('lyclaw_chathome_msgs', JSON.stringify(msgs.slice(-200))) } catch { /* 超限截断 */ } }, [msgs])
+  // v18.9.15：落盘防抖——此前每个流式 token 都 JSON.stringify(200 条消息) + 同步
+  // localStorage 写，主线程被 O(历史长度) 序列化反复打断。改为 500ms 静默期后写
+  // 一次；卸载时用 msgsRef 兜底写最后一份，不丢收尾。
+  const msgsRef = useRef(msgs)
+  useEffect(() => { msgsRef.current = msgs }, [msgs])
+  useEffect(() => {
+    const t = setTimeout(() => {
+      try { localStorage.setItem('lyclaw_chathome_msgs', JSON.stringify(msgs.slice(-200))) } catch { /* 超限截断 */ }
+    }, 500)
+    return () => clearTimeout(t)
+  }, [msgs])
+  useEffect(() => () => {
+    try { localStorage.setItem('lyclaw_chathome_msgs', JSON.stringify(msgsRef.current.slice(-200))) } catch { /* 超限截断 */ }
+  }, [])
   // v16.3.2：对话内的模式 tab 只微调 persona——写 localStorage 供下次进入读取，
   // 派独立事件（chat-persona-changed），不触发主界面退出对话（那是侧栏三选切换器的职责）
   const switchMode = (m: 'general' | 'coding') => {
@@ -117,6 +131,11 @@ export default function ChatHome() {
     setMsgs([...next, reply])
     const ac = new AbortController()
     abortRef.current = ac
+    // v18.9.15：50ms 批量刷新（与 useChat 的 scheduleFlush 同款）——此前每个
+    // token 一次 setMsgs：整数组拷贝 + 消息列表全量重渲染。catch 里必须先清
+    // 定时器，否则挂起的刷新会用 reply 内容覆盖错误/停止提示。
+    let flushTimer: ReturnType<typeof setTimeout> | null = null
+    const cancelFlush = () => { if (flushTimer) { clearTimeout(flushTimer); flushTimer = null } }
     try {
       const res = await fetchCompat('/api/llm-proxy', {
         method: 'POST',
@@ -142,17 +161,27 @@ export default function ChatHome() {
         const piece = String(delta?.content || delta?.reasoning_content || '')
         if (piece) {
           reply.content += piece
-          setMsgs(prev => [...prev.slice(0, -1), { ...reply }])
+          if (!flushTimer) {
+            flushTimer = setTimeout(() => {
+              flushTimer = null
+              setMsgs(prev => [...prev.slice(0, -1), { ...reply }])
+            }, 50)
+          }
         }
       }
-      if (!reply.content.trim()) setMsgs(prev => [...prev.slice(0, -1), { role: 'assistant', content: t('（模型没有返回内容，请检查密钥/模型配置）', '(Empty response — check model/key settings)') }])
+      // 正常收尾：立刻刷出最终内容，不等 50ms 尾巴
+      cancelFlush()
+      if (reply.content.trim()) setMsgs(prev => [...prev.slice(0, -1), { ...reply }])
+      else setMsgs(prev => [...prev.slice(0, -1), { role: 'assistant', content: t('（模型没有返回内容，请检查密钥/模型配置）', '(Empty response — check model/key settings)') }])
     } catch (e) {
       // 用户主动停止：保留已生成的部分，不算错误。
       // fetchCompat abort 抛 ApiError('abort')（message「请求已取消」），流中途断开才是原生 AbortError——两者都按停止处理
+      cancelFlush()
       const err = e as Error
       const stopped = err?.name === 'AbortError' || abortRef.current?.signal.aborted || String(err?.message || '').includes('取消')
       if (stopped) {
         if (!reply.content.trim()) setMsgs(prev => prev.slice(0, -1))
+        else setMsgs(prev => [...prev.slice(0, -1), { ...reply }])
       } else {
         setMsgs(prev => [...prev.slice(0, -1), { role: 'assistant', content: t(`对话失败：${String((e as Error)?.message || e)}`, `Chat failed: ${String((e as Error)?.message || e)}`) }])
       }
@@ -280,8 +309,9 @@ export default function ChatHome() {
 /** 单条消息的 Markdown 渲染：math 插件按内容懒加载（与 MessageBubble 同策略） */
 function MdText({ text }: { text: string }) {
   const math = useMathPlugins(hasMathSyntax(text))
-  const mdRemark = useMemo(() => (math ? [remarkGfm, math.remarkMath] : [remarkGfm]), [math])
-  const mdRehype = useMemo(() => (math ? [rehypeHighlight, math.rehypeKatex] : [rehypeHighlight]), [math])
+  const mdMods = useMdMods()
+  const mdRemark = useMemo(() => (!mdMods ? [] : math ? [mdMods.remarkGfm, math.remarkMath] : [mdMods.remarkGfm]), [math, mdMods])
+  const mdRehype = useMemo(() => (!mdMods ? [] : math ? [mdMods.rehypeHighlight, math.rehypeKatex] : [mdMods.rehypeHighlight]), [math, mdMods])
   return (
     <div className="markdown-body" style={{ color: 'inherit', fontSize: 'inherit', lineHeight: 'inherit' }}>
       <MdInner text={text} remark={mdRemark} rehype={mdRehype} link={LinkRenderer} math />
