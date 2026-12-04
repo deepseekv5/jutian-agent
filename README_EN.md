@@ -19,6 +19,15 @@ One sentence in, finished work out.
 
 </div>
 
+<p align="center">
+  <img src="docs/assets/readme/main-flow.gif" alt="Main flow: type a goal → plan → streamed result" width="880">
+</p>
+
+<p align="center">
+  <img src="docs/assets/readme/workspace.png" alt="Workspace: every feature one tap away" width="430">
+  <img src="docs/assets/readme/chat-answer.png" alt="Chat: structured Markdown answer" width="430">
+</p>
+
 ---
 
 <br>
