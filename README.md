@@ -20,6 +20,15 @@
 
 </div>
 
+<p align="center">
+  <img src="docs/assets/readme/main-flow.gif" alt="主流程：输入目标 → 思考拆解 → 流式产出结果" width="880">
+</p>
+
+<p align="center">
+  <img src="docs/assets/readme/workspace.png" alt="工作台：全部功能一屏直达" width="430">
+  <img src="docs/assets/readme/chat-answer.png" alt="对话：Markdown 结构化回答" width="430">
+</p>
+
 ---
 
 <br>
