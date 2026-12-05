@@ -2681,6 +2681,13 @@ async function searchUnavailableFallback() {
 var TOOL_PLATFORMS: Record<string, string[]> = {
   screenshot: ["mac", "win", "linux"],
   open_path: ["mac", "win"],
+  browser_open: ["mac", "win", "linux"],
+  browser_screenshot: ["mac", "win", "linux"],
+  browser_snapshot: ["mac", "win", "linux"],
+  browser_click: ["mac", "win", "linux"],
+  browser_type: ["mac", "win", "linux"],
+  browser_scroll: ["mac", "win", "linux"],
+  browser_release: ["mac", "win", "linux"],
   clipboard_read: ["mac", "win", "linux"],
   clipboard_write: ["mac", "win", "linux"],
   archive: ["mac", "win", "linux"],
@@ -2689,6 +2696,13 @@ var TOOL_PLATFORMS: Record<string, string[]> = {
 var TOOL_ANDROID_HINTS: Record<string, string> = {
   screenshot: "截图需要桌面图形环境；手机端可使用系统截图后粘贴到对话。",
   open_path: "手机端请在底部「文件」页浏览文件空间。",
+  browser_open: "AI 操控网页仅在桌面端可用；手机端请在应用内浏览器手动浏览。",
+  browser_screenshot: "AI 网页截图仅在桌面端可用。",
+  browser_snapshot: "AI 读取网页元素仅在桌面端可用。",
+  browser_click: "AI 点击网页仅在桌面端可用。",
+  browser_type: "AI 网页输入仅在桌面端可用。",
+  browser_scroll: "AI 网页滚动仅在桌面端可用。",
+  browser_release: "AI 网页操控仅在桌面端可用。",
   clipboard_read: "手机端剪贴板由前台应用持有，请直接粘贴内容。",
   archive: "手机端请在电脑端打包后传输。",
 };
@@ -2870,6 +2884,7 @@ var TOOLS = {
   uuid_generate, timestamp_tools, random_tools, color_tools, image_generate,
   text_diff, todo_write, find_in_files, file_stats,
   clipboard_read, clipboard_write, open_path, archive,
+  browser_open, browser_screenshot, browser_snapshot, browser_click, browser_type, browser_scroll, browser_release,
   list_skills, load_skill, install_skill, create_skill, create_extension,
   remember, recall, forget,
   save_knowledge: toolSaveKnowledge,
@@ -3148,6 +3163,206 @@ async function open_path(a) {
     return { success: false, error: e.message };
   }
 }
+
+/* ─── v19.0 Browser Use：AI 实时操控侧栏网页 ──────────────────────
+ * serve.cjs 由 electron/main.cjs 在主进程内 require，故这里可直接 require("electron")
+ * 拿 webContents.fromId() 对侧栏 webview 的 guest 发真实键鼠事件。
+ * 渲染层通过 preload 的 registerBrowserGuest(id) 把 guest id 注册到 globalThis。
+ * 统一返回 { success, output, image? }；image 为 dataUrl 时内核转多模态让 AI 看到页面。 */
+/* eslint-disable @typescript-eslint/no-explicit-any -- serve.ts 为反推 bundle，
+   本段 electron webContents/CDP 对象无稳定类型，沿用 CJS any 风格（文件其余部分同） */
+
+// 取当前侧栏浏览器的 guest webContents；失败原因面向模型可直接读
+function __browserGuest(): any {
+  try {
+    const reg = (globalThis as any).__aiBrowserGuest
+    if (!reg) return { error: "侧栏浏览器尚未打开。请先让用户打开侧栏「更多 → 浏览器」面板，或我帮你用 browser_open 打开。" }
+    const { webContents } = require("electron")
+    const wc = webContents.fromId(reg.id)
+    if (!wc || wc.isDestroyed()) return { error: "侧栏浏览器已关闭，请重新打开。" }
+    return { wc }
+  } catch (e: any) { return { error: "无法访问浏览器：" + e.message } }
+}
+
+// 主进程 → 渲染：推 AI 光标坐标 / 操控状态（App 窗口的 webContents）
+function __browserPush(channel: string, payload: any) {
+  try {
+    const { BrowserWindow } = require("electron")
+    for (const w of BrowserWindow.getAllWindows()) {
+      try { if (!w.isDestroyed()) w.webContents.send(channel, payload) } catch {}
+    }
+  } catch {}
+}
+
+const sleepMs = (ms: number) => new Promise(r => setTimeout(r, ms))
+
+async function browser_open(a: any) {
+  let raw = String(a.url || "").trim()
+  if (!raw) return { success: false, error: "缺少 url 参数" }
+  // 协议白名单：仅 http/https（防 javascript:/data:/file: 注入）；不套 SSRF 环回规则（本地开发页需可打开）
+  if (!/^https?:\/\/[^\s]+$/i.test(raw)) return { success: false, error: "仅支持 http/https 网址：" + raw }
+  try { new URL(raw) } catch { return { success: false, error: "网址格式不对：" + raw } }
+  __browserPush("browser-control", { busy: true })
+  __browserPush("browser-navigate", raw)
+  // 等侧栏浏览器面板挂载并注册 guest（最多 3s），避免紧接着的 snapshot 抢跑
+  for (let i = 0; i < 30; i++) {
+    if ((globalThis as any).__aiBrowserGuest) break
+    await sleepMs(100)
+  }
+  await sleepMs(250)
+  const g: any = __browserGuest()
+  const ready = g.wc ? "已就绪，可继续用 browser_snapshot / browser_screenshot 查看并操作。" : "页面正在加载，稍等用 browser_snapshot 查看。"
+  return { success: true, output: `已在侧栏浏览器打开：${raw}\n${ready}` }
+}
+
+async function browser_screenshot(_a: any) {
+  const g: any = __browserGuest()
+  if (g.error) return { success: false, error: g.error }
+  try {
+    const img = await g.wc.capturePage({ scaleFactor: 1 })
+    // guest 在 DPR>1 的屏上 capturePage 返回的是设备像素（实测 339px 宽 → 892px），
+    // 缩回 CSS 像素，让图片尺寸与 browser_snapshot / browser_click 的坐标一致。
+    const raw = img.getSize()
+    const cssW = await g.wc.executeJavaScript("innerWidth").catch(() => 0)
+    let out = img
+    if (cssW && raw.width > cssW * 1.2) {
+      const scale = cssW / raw.width
+      out = img.resize({ width: Math.round(cssW), height: Math.round(raw.height * scale) })
+    }
+    const dataUrl = "data:image/png;base64," + out.toPNG().toString("base64")
+    const size = out.getSize()
+    return { success: true, output: `侧栏网页截图（${size.width}x${size.height}，坐标以 CSS 像素计、左上角为原点）。`, image: dataUrl }
+  } catch (e: any) { return { success: false, error: "截图失败：" + e.message } }
+}
+
+async function browser_snapshot(_a: any) {
+  const g: any = __browserGuest()
+  if (g.error) return { success: false, error: g.error }
+  const code = `(() => {
+    const out = [];
+    const sels = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[contenteditable="true"]';
+    let i = 0;
+    for (const el of document.querySelectorAll(sels)) {
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) continue;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || +cs.opacity === 0) continue;
+      const label = (el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || (el.innerText || el.textContent || '').trim() || el.value || '').slice(0, 80);
+      out.push({ i: i++, tag: el.tagName.toLowerCase(), text: label, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), w: Math.round(r.width), h: Math.round(r.height) });
+      if (i >= 80) break;
+    }
+    return { title: document.title, url: location.href, scrollY: Math.round(scrollY), docH: Math.round(document.documentElement.scrollHeight), items: out };
+  })()`
+  try {
+    const r = await g.wc.executeJavaScript(code)
+    const lines = (r.items || []).map((it: any) => `[${it.i}] ${it.tag} "${it.text}" @ (${it.x},${it.y}) ${it.w}x${it.h}`)
+    return { success: true, output: `页面「${r.title}」(${r.url}) 滚动 ${r.scrollY}/${r.docH}\n可交互元素 ${lines.length} 个：\n${lines.join("\n")}\n用 browser_click 传 index 点击，或传 x/y 点任意坐标。` }
+  } catch (e: any) { return { success: false, error: "读取页面失败：" + e.message } }
+}
+
+// guest 的 CDP 会话（persist attached）：sendInputEvent 的坐标在 DPR>1 时会被
+// 缩放（实测 164,475 → 124,361 点错元素），而 CDP Input.dispatchMouseEvent 用 CSS
+// 像素，与 browser_snapshot 的坐标、capturePage 的画面一致。优先走 CDP。
+function __cdp(wc: any): any {
+  try {
+    const dbg = wc.debugger
+    if (!dbg) return null
+    if (!dbg.isAttached()) dbg.attach("1.3")
+    return dbg
+  } catch { return null }
+}
+
+// 真实鼠标：先移动光标（用户可见滑动），再按下抬起
+async function __mouseClick(g: any, x: number, y: number) {
+  const dbg = __cdp(g.wc)
+  if (dbg) {
+    dbg.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x, y })
+    __browserPush("ai-cursor", { x, y, action: "move" })
+    await sleepMs(140)
+    dbg.sendCommand("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 })
+    __browserPush("ai-cursor", { x, y, action: "down" })
+    await sleepMs(70)
+    dbg.sendCommand("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 })
+    __browserPush("ai-cursor", { x, y, action: "up" })
+    await sleepMs(90)
+    return
+  }
+  // 回退：老版本无 debugger 时用 sendInputEvent（DPR=1 下准确）
+  try { g.wc.focus() } catch {}
+  g.wc.sendInputEvent({ type: "mouseMove", x, y, modifiers: 0 })
+  __browserPush("ai-cursor", { x, y, action: "move" })
+  await sleepMs(140)
+  g.wc.sendInputEvent({ type: "mouseDown", x, y, button: "left", clickCount: 1, modifiers: 0 })
+  __browserPush("ai-cursor", { x, y, action: "down" })
+  await sleepMs(70)
+  g.wc.sendInputEvent({ type: "mouseUp", x, y, button: "left", clickCount: 1, modifiers: 0 })
+  __browserPush("ai-cursor", { x, y, action: "up" })
+  await sleepMs(90)
+}
+
+async function browser_click(a: any) {
+  const g: any = __browserGuest()
+  if (g.error) return { success: false, error: g.error }
+  let x = Number(a.x), y = Number(a.y)
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    // 按 snapshot 的 index 点击：重新取一次坐标（页面可能已变化）
+    try {
+      const code = `(() => {
+        const sels = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[contenteditable="true"]';
+        const els = Array.from(document.querySelectorAll(sels)).filter(el => { const r = el.getBoundingClientRect(); return r.width && r.height && r.bottom >= 0 && r.top <= innerHeight && r.right >= 0 && r.left <= innerWidth; });
+        const el = els[${Number(a.index) || 0}]; if (!el) return null; const r = el.getBoundingClientRect(); return { x: Math.round(r.left + r.width/2), y: Math.round(r.top + r.height/2), tag: el.tagName, text: (el.innerText||el.textContent||'').trim().slice(0,40) };
+      })()`
+      const hit = await g.wc.executeJavaScript(code)
+      if (!hit) return { success: false, error: `索引 ${a.index} 对应的元素已不在当前视口，先 browser_snapshot 重新看` }
+      x = hit.x; y = hit.y
+      try { await __mouseClick(g, x, y) } catch { await g.wc.executeJavaScript(`document.elementFromPoint(${x},${y})?.click()`) }
+      return { success: true, output: `已点击 [${a.index}] ${hit.tag}「${hit.text}」@ (${x},${y})` }
+    } catch (e: any) { return { success: false, error: "点击失败：" + e.message } }
+  }
+  try { await __mouseClick(g, x, y) } catch { await g.wc.executeJavaScript(`document.elementFromPoint(${x},${y})?.click()`) }
+  return { success: true, output: `已点击坐标 (${x},${y})` }
+}
+
+async function browser_type(a: any) {
+  const g: any = __browserGuest()
+  if (g.error) return { success: false, error: g.error }
+  const text = String(a.text ?? "")
+  if (!text) return { success: false, error: "缺少 text 参数" }
+  try {
+    // 有 index 则先聚焦那个输入框（坐标来自 snapshot）
+    if (a.index !== undefined) {
+      const code = `(() => { const sels='a[href],button,input,textarea,select,[role="button"],[role="link"],[contenteditable="true"]'; const els=Array.from(document.querySelectorAll(sels)).filter(el=>{const r=el.getBoundingClientRect();return r.width&&r.height&&r.bottom>=0&&r.top<=innerHeight;}); const el=els[${Number(a.index)}]; if(!el)return false; el.focus(); if(el.select)el.select(); return true; })()`
+      await g.wc.executeJavaScript(code)
+    }
+    await g.wc.insertText(text)
+    __browserPush("ai-cursor", { action: "type" })
+    return { success: true, output: `已输入：${text.slice(0, 80)}${text.length > 80 ? "…" : ""}` }
+  } catch (e: any) { return { success: false, error: "输入失败：" + e.message } }
+}
+
+async function browser_scroll(a: any) {
+  const g: any = __browserGuest()
+  if (g.error) return { success: false, error: g.error }
+  const x = Number.isFinite(Number(a.x)) ? Number(a.x) : 400
+  const y = Number.isFinite(Number(a.y)) ? Number(a.y) : 300
+  const deltaY = Number(a.deltaY) || 0
+  if (!deltaY) return { success: false, error: "缺少 deltaY（正数向下、负数向上）" }
+  try {
+    const dbg = __cdp(g.wc)
+    if (dbg) dbg.sendCommand("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY })
+    else { try { g.wc.focus() } catch {}; g.wc.sendInputEvent({ type: "mouseWheel", x, y, deltaX: 0, deltaY: -deltaY, modifiers: 0 }) }
+    __browserPush("ai-cursor", { x, y, action: "scroll" })
+    await sleepMs(120)
+    return { success: true, output: `已滚动 ${deltaY > 0 ? "向下" : "向上"} ${Math.abs(deltaY)} 像素` }
+  } catch (e: any) { return { success: false, error: "滚动失败：" + e.message } }
+}
+
+async function browser_release(_a: any) {
+  __browserPush("browser-control", { busy: false })
+  __browserPush("ai-cursor", { action: "hide" })
+  return { success: true, output: "已把网页交还给你，可以继续自行操作。" }
+}
+/* eslint-enable @typescript-eslint/no-explicit-any */
 
 async function archive(a) {
   const src = resolveWork(a.source);

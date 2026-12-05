@@ -25,6 +25,8 @@ type Props = {
   /** 受控 tab：状态在 ChatTab，边栏 Rail 的 文/端/浏/子 快捷点直接切换到对应页 */
   tab: SideTab
   onTabChange: (t: SideTab) => void
+  /** v19.0：AI 通过 browser_open 指定的 URL，变化时浏览器面板自动导航 */
+  browserUrl?: string
 }
 export type { SideTab }
 
@@ -52,7 +54,7 @@ function exportSessionMarkdown(messages: Message[]) {
 }
 
 /** 对话侧边面板：辅助对话 / 审查 / 文件 / 终端 / 浏览器 / 子Agent */
-function ChatSidePanel({ workDir, mainMessages, settings, tab, onTabChange }: Props) {
+function ChatSidePanel({ workDir, mainMessages, settings, tab, onTabChange, browserUrl }: Props) {
   const { c } = useTheme()
   const { lang } = useLanguage()
   // 性能（v18.7.1）：流式期间 useChat 每 ~50ms flush 一次 setMessages，此前每 flush
@@ -132,7 +134,7 @@ function ChatSidePanel({ workDir, mainMessages, settings, tab, onTabChange }: Pr
         {tab === 'review' && <ReviewChat messagesRef={mainMessagesRef} settings={settings} />}
         {tab === 'files' && <FilesPane workDir={workDir} />}
         {tab === 'terminal' && <TerminalPanel cwd={workDir || undefined as any} />}
-        {tab === 'browser' && <BrowserPane />}
+        {tab === 'browser' && <BrowserPane externalUrl={browserUrl} />}
         {tab === 'subagent' && (
           <div className="flex-1 overflow-y-auto scrollbar-thin p-2">
             <SubAgentTracker />
@@ -637,12 +639,16 @@ function ReviewChat({ messagesRef, settings }: { messagesRef: React.MutableRefOb
   )
 }
 
-// ─── 浏览器：内置 webview ───
-function BrowserPane() {
+// ─── 浏览器：内置 webview（v19.0：AI 可实时操控，光标对用户可见）───
+function BrowserPane({ externalUrl }: { externalUrl?: string }) {
   const { c } = useTheme()
   const [current, setCurrent] = useState('')
   const [input, setInput] = useState('')
   const webviewRef = useRef<any>(null)
+  // AI 光标：{x,y} 为 guest 视口 CSS 像素（相对 webview 左上角）
+  const [cursor, setCursor] = useState<{ x: number; y: number; action: string } | null>(null)
+  const [aiBusy, setAiBusy] = useState(false)
+  const rippleRef = useRef(0)
 
   const go = (u: string) => {
     let full = u.trim()
@@ -655,6 +661,49 @@ function BrowserPane() {
     setInput(full)
   }
 
+  // AI 通过 browser_open 导航：外部 URL 变化时自动打开
+  const lastExternal = useRef('')
+  useEffect(() => {
+    if (externalUrl && externalUrl !== lastExternal.current) {
+      lastExternal.current = externalUrl
+      go(externalUrl)
+    }
+  }, [externalUrl])
+
+  // webview 挂载后把 guest webContentsId 注册给主进程（serve.cjs 据此发键鼠事件）
+  useEffect(() => {
+    const api = window.electronAPI as any
+    if (!api?.registerBrowserGuest) return
+    const wv = webviewRef.current
+    if (!wv) return
+    const attach = () => {
+      try {
+        const id = wv.getWebContentsId?.()
+        if (id) api.registerBrowserGuest(id)
+      } catch { /* 老版本 Electron 不支持则跳过，AI 操控会给出明确提示 */ }
+    }
+    wv.addEventListener('did-attach', attach)
+    // 已挂载的 webview 可能错过 did-attach，补一次
+    attach()
+    return () => {
+      wv.removeEventListener('did-attach', attach)
+      try { const id = wv.getWebContentsId?.(); if (id) api.unregisterBrowserGuest?.(id) } catch {}
+    }
+  }, [current ? 1 : 0])
+
+  // 主进程推送的 AI 光标坐标 / 操控状态
+  useEffect(() => {
+    const api = window.electronAPI as any
+    if (!api?.onAiCursor || !api?.onBrowserControl) return
+    const offCursor = api.onAiCursor((p: any) => {
+      if (p?.action === 'hide') { setCursor(null); return }
+      if (typeof p?.x === 'number' && typeof p?.y === 'number') setCursor({ x: p.x, y: p.y, action: p.action || 'move' })
+      if (p?.action === 'down') rippleRef.current = Date.now()
+    })
+    const offControl = api.onBrowserControl((s: any) => setAiBusy(!!s?.busy))
+    return () => { offCursor?.(); offControl?.() }
+  }, [])
+
   return (
     <div className="flex-1 flex flex-col min-h-0">
       <div className="flex gap-1.5 p-2 border-b shrink-0" style={{ borderColor: c.borderLight }}>
@@ -666,15 +715,34 @@ function BrowserPane() {
         <button onClick={() => go(input)} className="px-3 rounded-lg text-[11px] font-medium text-white" style={{ background: c.accent }}>前往</button>
         <button onClick={() => webviewRef.current?.reload()} className="px-2 rounded-lg text-[11px]" style={{ background: c.bgInput, color: c.textTertiary }}>刷新</button>
       </div>
-      <div className="flex-1 min-h-0" style={{ background: c.bgInput }}>
+      {aiBusy && (
+        <div className="px-2.5 py-1 text-[10.5px] shrink-0 flex items-center gap-1.5"
+          style={{ background: `${c.accent}12`, color: c.accent, borderBottom: `1px solid ${c.borderLight}` }}>
+          <span className="inline-block w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: c.accent }} />
+          AI 正在操作此网页 · 你随时可以自己点击接管
+        </div>
+      )}
+      <div className="flex-1 min-h-0 relative" style={{ background: c.bgInput }}>
         {current ? (
-          <webview
-            partition="web-browse"
-            ref={webviewRef}
-            src={current}
-            style={{ width: '100%', height: '100%' }}
-            allowpopups={'true' as any}
-          />
+          <>
+            <webview
+              partition="web-browse"
+              ref={webviewRef}
+              src={current}
+              style={{ width: '100%', height: '100%' }}
+              allowpopups={'true' as any}
+            />
+            {/* AI 实时光标：pointer-events:none 不挡用户操作；坐标相对 guest 视口 */}
+            {cursor && (
+              <div className="pointer-events-none absolute z-20" style={{ left: cursor.x, top: cursor.y, transition: 'left .14s ease-out, top .14s ease-out' }}>
+                <svg width="18" height="24" viewBox="0 0 18 24" fill="none" style={{ filter: 'drop-shadow(0 1px 2px rgba(0,0,0,.35))' }}>
+                  <path d="M2 2l14 9-6.5 1.2L6 20 2 2z" fill="#fff" stroke="#1f6feb" strokeWidth="1.5" strokeLinejoin="round" />
+                </svg>
+                <span className="absolute -top-3 left-3 px-1.5 py-0.5 rounded text-[9px] font-bold text-white whitespace-nowrap" style={{ background: '#1f6feb' }}>AI</span>
+                {cursor.action === 'down' && <span key={rippleRef.current} className="absolute -left-2 -top-2 w-6 h-6 rounded-full animate-ping" style={{ border: '2px solid #1f6feb' }} />}
+              </div>
+            )}
+          </>
         ) : (
           // v16.4.1：空态加常用网址快捷入口，不再是孤零零一行字
           <div className="h-full flex flex-col items-center justify-center gap-3">

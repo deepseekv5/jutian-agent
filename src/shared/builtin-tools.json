@@ -1420,5 +1420,114 @@
     "todos"
    ]
   }
+ },
+ {
+  "name": "browser_open",
+  "description": "在巨天 Agent 内置的侧栏浏览器里打开网页（不是系统浏览器）。用户能在侧栏实时看到页面，你随后可用 browser_snapshot / browser_screenshot 查看并操作它。用户说「在侧栏打开网页」「帮我打开 XXX 网站」时用本工具。",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "url": {
+     "type": "string",
+     "description": "要打开的 http/https 网址"
+    }
+   },
+   "required": [
+    "url"
+   ]
+  }
+ },
+ {
+  "name": "browser_screenshot",
+  "description": "截取侧栏浏览器当前网页画面，返回图片供你查看页面视觉状态。配合 browser_snapshot 的文字元素清单一起用效果最好。",
+  "parameters": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "browser_snapshot",
+  "description": "提取侧栏浏览器当前网页里所有可交互元素（链接/按钮/输入框等）的文字与坐标，返回编号清单。用 browser_click 的 index 参数即可点击对应元素。",
+  "parameters": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "browser_click",
+  "description": "在侧栏浏览器里点击。传 index（来自 browser_snapshot 的编号）或 x/y 坐标。用户会实时看到一个带 AI 标识的光标移动并点击。",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "index": {
+     "type": "number",
+     "description": "browser_snapshot 返回的元素编号"
+    },
+    "x": {
+     "type": "number",
+     "description": "点击的 X 坐标（CSS 像素，左上角为原点）"
+    },
+    "y": {
+     "type": "number",
+     "description": "点击的 Y 坐标"
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "browser_type",
+  "description": "在侧栏浏览器当前聚焦的输入框里输入文字。可先 browser_click 点输入框，或用 index 直接聚焦 snapshot 中编号为 index 的输入框再输入。",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string",
+     "description": "要输入的文字"
+    },
+    "index": {
+     "type": "number",
+     "description": "可选：先聚焦 snapshot 中该编号的输入框"
+    }
+   },
+   "required": [
+    "text"
+   ]
+  }
+ },
+ {
+  "name": "browser_scroll",
+  "description": "滚动侧栏浏览器网页。deltaY 正数向下、负数向上。",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "x": {
+     "type": "number",
+     "description": "鼠标 X 坐标（默认 400）"
+    },
+    "y": {
+     "type": "number",
+     "description": "鼠标 Y 坐标（默认 300）"
+    },
+    "deltaY": {
+     "type": "number",
+     "description": "滚动像素数，正数向下、负数向上"
+    }
+   },
+   "required": [
+    "deltaY"
+   ]
+  }
+ },
+ {
+  "name": "browser_release",
+  "description": "结束 AI 对侧栏网页的操控，把控制权交还给用户，移除 AI 光标。完成网页操作后调用。",
+  "parameters": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
  }
 ]

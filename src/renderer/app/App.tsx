@@ -306,6 +306,29 @@ function MainApp() {
     setActiveTabId(tab.id);
   }, [tabs]);
 
+  // v19.0 Browser Use：AI 调 browser_open 时主进程推 browser-navigate。
+  // App 常驻，无论当前在哪个页面都能收到——确保有一个 chat 标签并下发 URL，
+  // ChatTab 的侧栏浏览器面板据此导航（用户/AI 打开的网页都在侧栏可见）。
+  const [browserNavUrl, setBrowserNavUrl] = useState('')
+  const tabsRef2 = useRef(tabs)
+  tabsRef2.current = tabs
+  useEffect(() => {
+    const api = (window as any).electronAPI
+    if (!api?.onBrowserNavigate) return
+    return api.onBrowserNavigate((url: string) => {
+      if (!url) return
+      setBrowserNavUrl(url)
+      // 没有 chat 标签时新建一个（必须带 sessionId，否则 renderTabBody 返回 null），
+      // 确保侧栏浏览器面板有宿主页
+      const hasChat = tabsRef2.current.some(t => t.type === 'chat')
+      if (!hasChat) handleCreateSessionRef.current?.()
+      else {
+        const chat = tabsRef2.current.find(t => t.type === 'chat')
+        if (chat) setActiveTabId(chat.id)
+      }
+    })
+  }, [])
+
   // LY HARNESS 插件面板的跳转请求
   useEffect(() => {
     const h = (e: Event) => openTab((e as CustomEvent).detail?.page || 'skills')
@@ -850,7 +873,7 @@ function MainApp() {
     switch (tab.type) {
       case 'chat':
         return tab.sessionId ? (
-          <ChatTab key={tab.id} sessionId={tab.sessionId} settings={settings} onTitleGenerated={handleTitleGenerated} onAiTitle={handleAiTitle} onOpenBrowser={handleOpenBrowser} onOpenResearch={handleOpenResearch} onStreamingChange={handleStreamingChange} onModelChange={handleModelChange} onProjectChange={setProject} active={tab.id === activeTabId} incomingScreenshot={pendingScreenshot} onScreenshotConsumed={handleScreenshotConsumed} />
+          <ChatTab key={tab.id} sessionId={tab.sessionId} settings={settings} onTitleGenerated={handleTitleGenerated} onAiTitle={handleAiTitle} onOpenBrowser={handleOpenBrowser} onOpenResearch={handleOpenResearch} onStreamingChange={handleStreamingChange} onModelChange={handleModelChange} onProjectChange={setProject} active={tab.id === activeTabId} incomingScreenshot={pendingScreenshot} onScreenshotConsumed={handleScreenshotConsumed} browserNavUrl={browserNavUrl} />
         ) : null;
       case 'call':
         return <VoiceCall settings={settings} onClose={() => closeTab(tab.id)} />;

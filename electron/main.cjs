@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Menu, dialog, desktopCapturer, globalShortcut, Tray, nativeImage, screen } = require('electron')
+const { app, BrowserWindow, webContents, ipcMain, Menu, dialog, desktopCapturer, globalShortcut, Tray, nativeImage, screen } = require('electron')
 const { spawn, execFile } = require('child_process')
 const path = require('path')
 const fs = require('fs')
@@ -380,6 +380,20 @@ function setupIPC() {
     } finally {
       try { if (win && !win.isDestroyed()) win.destroy() } catch {}
     }
+  })
+
+  // ── v19.0 Browser Use：渲染层把侧栏 webview 的 guest webContentsId 注册进来，
+  // serve.cjs（同在主进程）据此拿到真实 webContents 发鼠标/键盘事件、截图、取 DOM。
+  // 只保留最近注册的 guest（侧栏浏览器面板同时最多一个活跃）。 ──
+  ipcMain.handle('browser-register-guest', (_e, id) => {
+    const wc = typeof id === 'number' ? webContents.fromId(id) : null
+    if (!wc || wc.isDestroyed()) return { ok: false, error: 'guest webContents 不存在' }
+    globalThis.__aiBrowserGuest = { id, ts: Date.now() }
+    return { ok: true, id }
+  })
+  ipcMain.handle('browser-unregister-guest', (_e, id) => {
+    if (globalThis.__aiBrowserGuest && globalThis.__aiBrowserGuest.id === id) globalThis.__aiBrowserGuest = null
+    return { ok: true }
   })
 
   // File access security

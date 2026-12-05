@@ -71,4 +71,27 @@ contextBridge.exposeInMainWorld('electronAPI', {
   removeBrowserOverlayListener: () => {
     ipcRenderer.removeAllListeners('open-browser-overlay')
   },
+
+  // ─── v19.0 Browser Use：AI 操控侧栏网页 ───
+  // 渲染层把 webview guest 的 webContentsId 注册给主进程（serve.cjs 据此发真实键鼠事件）
+  registerBrowserGuest: (id) => ipcRenderer.invoke('browser-register-guest', id),
+  unregisterBrowserGuest: (id) => ipcRenderer.invoke('browser-unregister-guest', id),
+  // 主进程 → 渲染：导航到 AI 指定的 URL
+  onBrowserNavigate: (cb) => {
+    const h = (_e, url) => cb(url)
+    ipcRenderer.on('browser-navigate', h)
+    return () => ipcRenderer.removeListener('browser-navigate', h)
+  },
+  // 主进程 → 渲染：AI 光标实时坐标（AI 操作时用户可见）
+  onAiCursor: (cb) => {
+    const h = (_e, p) => cb(p)
+    ipcRenderer.on('ai-cursor', h)
+    return () => ipcRenderer.removeListener('ai-cursor', h)
+  },
+  // 主进程 → 渲染：AI 操控状态（busy 时展示"AI 操作中·随时可接管"）
+  onBrowserControl: (cb) => {
+    const h = (_e, s) => cb(s)
+    ipcRenderer.on('browser-control', h)
+    return () => ipcRenderer.removeListener('browser-control', h)
+  },
 })
