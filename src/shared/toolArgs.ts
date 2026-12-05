@@ -129,6 +129,10 @@ export const TOOL_SPECS: Record<string, FieldSpec[]> = {
   image_generate: [{ name: 'prompt', type: 'string', required: true }],
   web_search: [{ name: 'query', type: 'string', required: true }],
   npm_run: [{ name: 'script', type: 'string', required: true }],
+  // v19.0 Browser Use：AI 操控侧栏网页
+  browser_open: [{ name: 'url', type: 'string', required: true }],
+  browser_type: [{ name: 'text', type: 'string', required: true }],
+  browser_scroll: [{ name: 'deltaY', type: 'number', required: true }],
 }
 
 /**

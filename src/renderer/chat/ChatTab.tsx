@@ -31,7 +31,7 @@ function loadLastCheckpoint(sessionId: string): Checkpoint | null {
   try { return JSON.parse(localStorage.getItem(CP_KEY) || '{}')[sessionId] || null } catch { return null }
 }
 
-function ChatTab({ sessionId, settings, onTitleGenerated, onAiTitle, onOpenBrowser, onOpenResearch, onStreamingChange, onModelChange, onProjectChange, active: _active, incomingScreenshot, onScreenshotConsumed }: {
+function ChatTab({ sessionId, settings, onTitleGenerated, onAiTitle, onOpenBrowser, onOpenResearch, onStreamingChange, onModelChange, onProjectChange, active: _active, incomingScreenshot, onScreenshotConsumed, browserNavUrl }: {
   sessionId: string
   settings: Settings
   onTitleGenerated: (sessionId: string, firstMsg: string) => void
@@ -46,6 +46,8 @@ function ChatTab({ sessionId, settings, onTitleGenerated, onAiTitle, onOpenBrows
   active: boolean
   incomingScreenshot?: string | null
   onScreenshotConsumed?: () => void
+  /** v19.0：AI browser_open 指定的 URL（App 常驻订阅后下发） */
+  browserNavUrl?: string
 }) {
   const { c } = useTheme()
   const [ownWorkDir, setOwnWorkDir] = useState<string>(() => loadSessionWorkDirs()[sessionId] || '')
@@ -80,6 +82,18 @@ function ChatTab({ sessionId, settings, onTitleGenerated, onAiTitle, onOpenBrows
     setShowPanel(true)
     try { localStorage.setItem('lyclaw_side_panel_tab', t) } catch { /* ignore */ }
   }, [])
+
+  // v19.0：AI 通过 browser_open 导航 —— App 常驻订阅 browser-navigate 后把 URL
+  // 作为 browserNavUrl 下发（保证非 chat 页面也能触发），这里切到浏览器面板。
+  const [browserUrl, setBrowserUrl] = useState('')
+  const lastNavRef = useRef('')
+  useEffect(() => {
+    if (browserNavUrl && browserNavUrl !== lastNavRef.current) {
+      lastNavRef.current = browserNavUrl
+      setBrowserUrl(browserNavUrl)
+      changePanelTab('browser')
+    }
+  }, [browserNavUrl, changePanelTab])
 
   const chatSettings = useMemo<Settings>(
     () => ({ ...settings, workDir: ownWorkDir || settings.workDir || '' }),
@@ -555,7 +569,7 @@ function ChatTab({ sessionId, settings, onTitleGenerated, onAiTitle, onOpenBrows
         {showPanel && (
           <div className="w-[340px] shrink-0 min-h-0">
             <ChatSidePanel workDir={effectiveWorkDir} mainMessages={messages} settings={chatSettings}
-              tab={panelTab} onTabChange={changePanelTab} />
+              tab={panelTab} onTabChange={changePanelTab} browserUrl={browserUrl} />
           </div>
         )}
 
