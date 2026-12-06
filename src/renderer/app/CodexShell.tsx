@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, memo } from 'react'
 import { useLanguage } from '../hooks/useLanguage'
 import { PAGE_META, type PageType } from './TabBar'
 import { CARDS, GROUPS } from './pageCatalog'
@@ -125,7 +125,9 @@ function CodexMark({ size = 52 }: { size?: number }) {
 /** 新标签页「工作台」（v15.9.1）：可滚动的应用启动台，与聊天页彻底区分。
  *  不再是「中央大字 + 底部 composer」（和对话页太像且展开后无法滚动），
  *  改为：顶部紧凑提问/搜索行 + 8 组常驻功能分区；整页自身 overflow-y-auto。 */
-export function CodexHome({ onAsk, onOpenTab, onCreate, modelLabel, workLabel }: HomeProps) {
+// 流畅度 v19.1.1：目录 Map 提到模块级常量，避免每次渲染 new Map(CARDS)
+const CATALOG_BY_TYPE = new Map(CARDS.map(k => [k.type, k]))
+export const CodexHome = memo(function CodexHome({ onAsk, onOpenTab, onCreate, modelLabel, workLabel }: HomeProps) {
   const { lang, t } = useLanguage()
   const [text, setText] = useState('')
   // v18.6.0：液态玻璃开关（跟随设置实时联动）
@@ -149,7 +151,6 @@ export function CodexHome({ onAsk, onOpenTab, onCreate, modelLabel, workLabel }:
   }, [])
   const [q, setQ] = useState('')
   const ask = () => { const v = text.trim(); if (v) { onAsk(v); setText('') } }
-  const catalogByType = new Map(CARDS.map(k => [k.type, k]))
   const hover = (e: React.MouseEvent<HTMLElement>) => { e.currentTarget.style.background = 'var(--jt-focus)' }
   const leave = (e: React.MouseEvent<HTMLElement>) => { e.currentTarget.style.background = 'transparent' }
   const kw = q.trim().toLowerCase()
@@ -212,7 +213,7 @@ export function CodexHome({ onAsk, onOpenTab, onCreate, modelLabel, workLabel }:
 
         {/* 8 组功能分区：常驻可见、可滚动、与聊天页完全不同 */}
         {GROUPS.map(g => {
-          const items = g.items.filter(type => match(type, catalogByType.get(type)?.desc || ''))
+          const items = g.items.filter(type => match(type, CATALOG_BY_TYPE.get(type)?.desc || ''))
           if (!items.length) return null
           return (
             <section key={g.label} className="mb-7">
@@ -223,7 +224,7 @@ export function CodexHome({ onAsk, onOpenTab, onCreate, modelLabel, workLabel }:
               </div>
               <div className="grid grid-cols-2 gap-x-3">
                 {items.map(type => {
-                  const card = catalogByType.get(type)
+                  const card = CATALOG_BY_TYPE.get(type)
                   const m = PAGE_META[type]
                   const label = lang === 'en' && m?.labelEn ? m.labelEn : (m?.label || type)
                   return (
@@ -256,10 +257,14 @@ export function CodexHome({ onAsk, onOpenTab, onCreate, modelLabel, workLabel }:
       </div>
     </div>
   )
-}
+}, (prev, next) => prev.modelLabel === next.modelLabel && prev.workLabel === next.workLabel)
 
-/** 左侧骨架：64px 活动栏 + 320px 会话栏（所有界面常驻，Codex 1:1） */
-export function CodexRail({ sessions, activeId, onSelect, onCreate, onOpenTab, onSearch, onCollapse, onExpand, collapsed, onHome, activeType, onDelete, onRename, sessionsLoaded = true }: RailProps) {
+/** 左侧骨架：64px 活动栏 + 320px 会话栏（所有界面常驻，Codex 1:1）
+ *  流畅度 v19.1.1：memo 化——App 流式每 16-50ms flush 都重渲一次，此前整个
+ *  会话栏（sessions.filter / new Set / NAV_CATALOG.filter / 每项 map）跟着全量重算。
+ *  自定义比较器只比数据 prop、忽略回调——这些回调全部在 onClick 内联调用、
+ *  不存 effect/timeout，重建后语义等价（无闭包冻结风险，见记忆里的挂载 effect 教训）。 */
+export const CodexRail = memo(function CodexRail({ sessions, activeId, onSelect, onCreate, onOpenTab, onSearch, onCollapse, onExpand, collapsed, onHome, activeType, onDelete, onRename, sessionsLoaded = true }: RailProps) {
   const { lang, t } = useLanguage()
   const [expanded, setExpanded] = useState(false)
   // v16.3.3：侧栏「工作区」入口组默认收起（与顶部标签条/主区卡片墙三处重复，收起后侧栏更接近 Codex）
@@ -608,4 +613,5 @@ export function CodexRail({ sessions, activeId, onSelect, onCreate, onOpenTab, o
       )}
     </>
   )
-}
+})
+
