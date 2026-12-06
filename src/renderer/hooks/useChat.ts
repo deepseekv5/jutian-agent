@@ -1104,11 +1104,12 @@ ${priorOutputs ? `前面 agent 已完成的工作（可基于它们继续）：$
         if (allToolCalls.length > 0) {
           await updateMessageToolCalls(assistantMsg.id, sessionId, allToolCalls)
         }
-        // 用量统计
-        addUsage(settings.model, sentPromptTokens, estimateTokens(fullContent) + estimateTokens(fullThinking))
+        // 用量统计（token 计数惰性到此处，不再阻塞请求发出）
+        const promptTokens = computeSentTokens()
+        addUsage(settings.model, promptTokens, estimateTokens(fullContent) + estimateTokens(fullThinking))
         appendUsageRecord({
           ts: Date.now(), model: settings.model, provider: settings.apiBaseUrl,
-          promptTokens: sentPromptTokens,
+          promptTokens,
           completionTokens: estimateTokens(fullContent) + estimateTokens(fullThinking),
           ok: true,
         })
@@ -1304,8 +1305,17 @@ ${priorOutputs ? `前面 agent 已完成的工作（可基于它们继续）：$
       } catch { /* ignore */ }
     }
 
-    // 记录本次请求的输入规模（含工具定义）供用量统计
-    const sentPromptTokens = apiMessages.reduce((s, m) => s + estimateTokens(typeof m.content === 'string' ? m.content : JSON.stringify(m.content || '')) + estimateTokens(m.tool_calls ? JSON.stringify(m.tool_calls) : ''), 0)
+    // 记录本次请求的输入规模（含工具定义）供用量统计。
+    // 流畅度 v19.1.5：此前在这里同步对全量历史 estimateTokens+JSON.stringify，
+    // 长会话发消息时阻塞请求发出；两处消费都在响应之后，改为惰性计算。
+    let sentPromptTokens = 0
+    let tokensComputed = false
+    const computeSentTokens = () => {
+      if (tokensComputed) return sentPromptTokens
+      tokensComputed = true
+      sentPromptTokens = apiMessages.reduce((s, m) => s + estimateTokens(typeof m.content === 'string' ? m.content : JSON.stringify(m.content || '')) + estimateTokens(m.tool_calls ? JSON.stringify(m.tool_calls) : ''), 0)
+      return sentPromptTokens
+    }
 
     try {
       const netStatus = (phase: 'connecting' | 'first-token' | 'retrying', info?: { attempt?: number }) => {
