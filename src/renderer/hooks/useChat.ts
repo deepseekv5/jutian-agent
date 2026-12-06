@@ -6,6 +6,7 @@ import { streamChatViaServer } from '../engine/serverStream'
 import { buildPermissionRequest, denialMessage } from '../../shared/permission'
 import { askPermission, isSessionApproved, approveForSession } from '../app/permissionGate'
 import { streamChat, type StreamCallbacks } from '../engine/stream'
+import { isTurboOn, markTurboActive } from '../engine/turbo'
 import { planCompression, mergeSummary, buildCompressedMessages, type ApiMsgLike } from '../engine/contextCompress'
 import { executeTool } from '../engine/tools'
 import { buildChatSystemPrompt } from '../engine/chatPrompt'
@@ -989,16 +990,20 @@ ${priorOutputs ? `前面 agent 已完成的工作（可基于它们继续）：$
     // 「思考→执行→思考」多块，而不是全堆在最上方
     const toolThinkLen: Record<string, number> = {}
 
-    // ─── 流式渲染节流：chunk 先入缓冲，50ms 批量刷新，避免每 token 全列表重渲染 ───
+    // ─── 流式渲染节流：chunk 先入缓冲批量刷新，避免每 token 全列表重渲染 ───
+    // 迅驰引擎开启时用 16ms（一帧）让首字更快；仍是合批，非逐 token setState。
+    // 未开时保持 50ms 的实验基准（v18.9.15 验证过 0 个 >50ms 阻塞）。
+    const turboFlushMs = isTurboOn() ? 16 : 50
     let flushTimer: ReturnType<typeof setTimeout> | null = null
     const scheduleFlush = () => {
       if (flushTimer) return
+      if (isTurboOn()) markTurboActive()   // 流式期间暂关实时模糊（保观感、提流畅）
       flushTimer = setTimeout(() => {
         flushTimer = null
         setMessages(prev => prev.map(m =>
           m.id === assistantMsg.id ? { ...m, content: fullContent, thinking: fullThinking || (m as any).thinking } : m
         ))
-      }, 50)
+      }, turboFlushMs)
     }
 
     const callbacks: StreamCallbacks = {

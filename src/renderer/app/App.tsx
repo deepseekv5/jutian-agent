@@ -17,6 +17,9 @@ import { useViewport, useKeyboardInset } from '../hooks/useViewport';
 import { useAndroid } from '../hooks/useAndroid';
 import BackgroundLayer from './BackgroundLayer';
 import { startGlassPerfGuard } from './glassPerf';
+import { loadTurbo, applyTurboDataset } from '../store/turbo';
+import { startTurboEngine } from '../engine/turbo';
+import { warmFreeModels } from '../panels/modelList';
 import { CodexRail, CodexHome } from './CodexShell';
 import CommandPalette from './CommandPalette';
 import PermissionPrompt from './PermissionPrompt';
@@ -835,12 +838,30 @@ function MainApp() {
     document.documentElement.setAttribute('data-liquid-glass', visualSettings.liquidGlass === false ? 'off' : 'on')
     document.documentElement.style.setProperty('--glass-intensity', String(visualSettings.glassIntensity ?? 60))
   }, [visualSettings.liquidGlass, visualSettings.glassIntensity])
-  // 玻璃性能保险丝（v18.6.1）：帧率持续掉时自动挂 data-glass-lite 收敛实时模糊；
-  // 仅玻璃开启时运行 rAF，关闭时零开销
+  // 迅驰引擎（Beta，v19.1.0）：单一开关源 <html data-turbo>。启动时挂一次、
+  // 设置页改动经 turbo-changed 事件实时同步；引擎自身监听滚动/流式活动，
+  // 活动期挂 data-turbo-active 让 CSS 暂关实时模糊、静止即恢复（保观感）。
+  const [turboOn, setTurboOn] = useState(loadTurbo)
   useEffect(() => {
-    if (visualSettings.liquidGlass === false) return
+    applyTurboDataset(turboOn)
+    const h = () => setTurboOn(loadTurbo())
+    window.addEventListener('turbo-changed', h)
+    return () => window.removeEventListener('turbo-changed', h)
+  }, [turboOn])
+  useEffect(() => {
+    if (!turboOn) return
+    const stop = startTurboEngine()
+    // 预热免费模型列表（原本只有打开模型对比页才拉，turbo 下启动即预热）
+    warmFreeModels()
+    return stop
+  }, [turboOn])
+
+  // 玻璃性能保险丝（v18.6.1）：帧率持续掉时自动挂 data-glass-lite 收敛实时模糊；
+  // 仅玻璃开启且迅驰未开时运行 rAF（turbo 下模糊由 turbo 精确控制，保险丝不抢）
+  useEffect(() => {
+    if (visualSettings.liquidGlass === false || turboOn) return
     return startGlassPerfGuard()
-  }, [visualSettings.liquidGlass])
+  }, [visualSettings.liquidGlass, turboOn])
   const bgOpacity = Math.max(0, Math.min(1, theme === 'dark'
     ? (visualSettings.bgOpacityDark ?? DEFAULT_VISUAL.bgOpacityDark)
     : (visualSettings.bgOpacityLight ?? DEFAULT_VISUAL.bgOpacityLight)))

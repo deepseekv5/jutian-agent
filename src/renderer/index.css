@@ -1264,3 +1264,19 @@ input:focus, textarea:focus, select:focus { animation: jt-focus-ring .24s var(--
 .jt-home-launcher section:nth-child(2n) { animation-delay: .04s; }
 @keyframes jt-home-in { from { opacity: 0; transform: translateY(8px) } to { opacity: 1; transform: none } }
 @media (max-width: 767px) { .jt-home-launcher .grid { grid-template-columns: 1fr; } }
+
+/* ── 迅驰引擎（Beta）：动画只提速、不消灭（观感保留）──
+   data-turbo="1" 由设置-外观页开关写入。循环光晕/氛围漂移周期缩短、
+   入场动画从 ~1s 压到 ~0.35s。
+   注意：必须限定 no-preference——本文件 :872 有全局 reduced-motion
+   `animation-duration:.01ms !important`，若不限定，本段靠后同特异性会覆盖它、
+   把用户明确关掉的动画重新打开。 */
+@media (prefers-reduced-motion: no-preference) {
+  html[data-turbo="1"] .animate-pulse-soft { animation-duration: .9s !important; }
+  html[data-turbo="1"] .typing-cursor { animation-duration: .6s !important; }
+  html[data-turbo="1"] .think-halo { animation-duration: 1s !important; }
+  html[data-turbo="1"] .jt-in-left,
+  html[data-turbo="1"] .jt-in-top,
+  html[data-turbo="1"] .jt-in-bottom,
+  html[data-turbo="1"] .jt-in-fade { animation-duration: .35s !important; }
+}
