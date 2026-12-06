@@ -43,6 +43,10 @@ export function useMathPlugins(enabled: boolean): MathPlugins | null {
 /** 纯函数：消息里是否出现公式语法（$$..$$ / \(..\) / \[..\]），没公式不触发加载 */
 export function hasMathSyntax(text: string): boolean {
   if (!text) return false
+  // 流畅度 v19.1.2：流式期间 content 每 token 增长，4 条正则（含带回溯的
+  // 前后查找）在长文本上反复全扫。先做 O(n) 字符存在性快筛——绝大多数
+  // 消息没有 $ / 反斜杠 / [，一次 indexOf 扫过即返回，避免昂贵的正则引擎启动。
+  if (text.indexOf('$') < 0 && text.indexOf('\\') < 0 && text.indexOf('[') < 0) return false
   return /\$\$[\s\S]+\$\$/.test(text) || /\\\([\s\S]+?\\\)/.test(text) || /\\\[[\s\S]+?\\\]/.test(text) || /(?<!\\)\$(?!\s)[^\n$]{1,400}(?<!\\)\$(?!\d)/.test(text)
 }
 

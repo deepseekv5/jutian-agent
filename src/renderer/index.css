@@ -477,28 +477,52 @@
   .think-dots::before, .think-dots::after { animation: none; }
 }
 
-/* ── 思考程度「最大」档光环：仅最大档渲染 ── */
+/* ── 思考程度「最大」档光环：仅最大档渲染 ──
+   流畅度 v19.1.2：box-shadow 动画无法 GPU 合成、每帧重绘（浏览器已知性能坑）。
+   改为伪元素 + transform scale + opacity（均合成层），视觉几乎一致：
+   原 box-shadow 0 0 0 0→7px 扩散淡出，等价于边框环 scale(1)→scale(1.3) 淡出。 */
 .think-halo {
   position: absolute;
   inset: -5px;
   border-radius: 9999px;
   pointer-events: none;
+}
+.think-halo::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid rgba(16, 185, 129, 0.45);
   animation: think-halo-pulse 1.8s ease-out infinite;
+  will-change: transform, opacity;
 }
 @keyframes think-halo-pulse {
-  0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.45); }
-  70% { box-shadow: 0 0 0 7px rgba(16, 185, 129, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+  0% { transform: scale(1); opacity: 1; }
+  70% { transform: scale(1.3); opacity: 0; }
+  100% { transform: scale(1); opacity: 0; }
 }
 .think-halo-glow {
+  /* 保留 box-shadow 静态辉光（不动画，无重绘）；脉动交给 ::before 的 opacity */
+  position: relative;
+  box-shadow: 0 0 8px 1px rgba(16, 185, 129, 0.45);
+}
+.think-halo-glow::before {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  box-shadow: 0 0 16px 4px rgba(16, 185, 129, 0.72);
   animation: think-halo-glow-pulse 1.8s ease-in-out infinite;
+  will-change: opacity;
 }
 @keyframes think-halo-glow-pulse {
-  0%, 100% { box-shadow: 0 0 8px 1px rgba(16, 185, 129, 0.45); }
-  50% { box-shadow: 0 0 16px 4px rgba(16, 185, 129, 0.72); }
+  0%, 100% { opacity: 0; }
+  50% { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .think-halo, .think-halo-glow { animation: none; }
+  .think-halo::after, .think-halo-glow::before { animation: none; }
+  .think-halo::after { opacity: .5; }
+  .think-halo-glow::before { opacity: 0; }
 }
 
 /* ============================================================

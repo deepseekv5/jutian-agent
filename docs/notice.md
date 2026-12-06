@@ -1,8 +1,10 @@
-<!-- id: 2026-12-07-v19.1.1 -->
+<!-- id: 2026-12-07-v19.1.2 -->
 <!-- level: info -->
 <!-- date: 2026-12-07 -->
 
 # 巨天 Agent 版本更新要点
+
+* **v19.1.2**：**流畅度第二轮——CSS 合成层清偿**。① **全窗口蒙版纳入迅驰智能模糊**：`.global-veil`（开壁纸时全屏 fixed backdrop-filter，单个最贵元素）此前漏在 turbo 活动期排除列表外，现补上——滚动/流式时暂停整屏重采样，静止恢复。② **工具卡模糊的 `!important` 覆盖坑**：index.css 有无壁纸时 `.tool-card` 降级规则，但 liquid-glass.css 后加载且 `!important` 把它覆盖回去（实测工具卡仍 `blur(17.2px)` 白算）；现改在 turbo 作用域内用更高特异性显式排除，实测 turbo 关 `blur(17.2px)` / 开 `none`，opt-in 不误伤默认观感。③ **box-shadow 动画改合成层**：思考光环 `think-halo-pulse`/`think-halo-glow-pulse` 从 box-shadow 动画（无法 GPU 合成、每帧重绘）改为伪元素 `transform: scale + opacity`（均合成层），视觉几乎一致；reduced-motion 规则同步迁移到伪元素。④ **公式检测快筛**：`hasMathSyntax` 流式期间对增长的 content 反复跑 4 条含回溯的正则，先做 `indexOf('$'/'\\'/'[')` 字符快筛，绝大多数无公式消息一次线性扫描即返回。1697 测试 + verify + 快门禁全绿，vite 构建通过。
 
 * **v19.1.1**：**流畅度第一轮——React 渲染热点清偿**（用户要「流畅到不能再流畅」，深度 profiling 后按确定性收益排序施治，不做帧率猜测）。① **CodexRail/CodexHome memo 化**：此前 App 流式每 16-50ms flush 都重渲整个左侧栏（sessions.filter / new Set / NAV_CATALOG.filter / 每项 map 全量重算）与工作台目录（每次 new Map(CARDS)）；现组件 memo + 目录 Map 提到模块级常量，且用 ref 转发的稳定回调（不是 deps=[] 冻结——那会把 tabs/settings 冻成首帧快照）传给它们，memo 真正生效。② **ToolCallCard memo**：此前流式 flush 重建 tool 对象（内联），每张工具卡重跑参数 JSON.stringify/正则摘要；现按字段值比较 bail out。③ **长会话更早分级窗口化**：turbo 开启时 >80 条就只挂最近 30 条（原阈值 200，中小会话不受影响，顶部「加载更早」按钮照常），turbo 关时行为完全不变。④ **搜索不再被流式打断**：流式期间搜索全量重扫从每次 flush 改 150ms 去抖，命中列表不变时保留原数组引用 + 不重置光标（此前搜索位置每 50ms 被弹回第一条）。⑤ **视频壁纸智能让路**：迅驰活动期（滚动/流式/工具）暂停全屏视频解码（MutationObserver 监听 data-turbo-active，无 rAF 轮询），静止恢复——与智能模糊同一策略。功能冒烟（切会话/切页/设置）通过，1697 测试 + verify + 快门禁全绿。
 

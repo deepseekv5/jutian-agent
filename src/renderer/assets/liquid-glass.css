@@ -67,6 +67,13 @@ html[data-liquid-glass="on"] :is(
    背景性质判断，不做帧率收益断言。）
    v19.1.0：并入迅驰引擎、仅在 data-turbo="1" 时生效——turbo 关闭时观感
    与旧版逐像素一致，所有性能改动都由用户在设置里主动开启。 */
+/* 无壁纸时工具卡背景是纯色——模糊纯色零视觉收益（v19.1.2：index.css 的
+   data-wallpaper 降级被本文件上方 !important 覆盖，故在 turbo 作用域显式
+   再排除一次；有壁纸时仍保留模糊以折射光场）。单独成规则避免 :is 内嵌 html。 */
+html[data-turbo="1"][data-liquid-glass="on"][data-wallpaper="off"] .tool-card {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
 html[data-turbo="1"][data-liquid-glass="on"] :is(
   /* 隐藏/零尺寸：合成层白算 */
   .lg-lens__fallback,
@@ -240,7 +247,10 @@ html[data-turbo="1"][data-turbo-active="1"] :is(
   input:not([type="range"]):not([type="checkbox"]), textarea, [contenteditable="true"],
   [class*="tool-card"], [class*="search"], [class*="pill"], [class*="chip"],
   [class*="segment"], [class*="switch"], [class*="slider"], [class*="popover"],
-  [class*="dropdown"], [class*="menu"], [class*="toast"], .glass-strong, .glass
+  [class*="dropdown"], [class*="menu"], [class*="toast"], .glass-strong, .glass,
+  /* v19.1.2：全窗口 fixed 蒙版是单个最贵的模糊元素（整屏每帧重采样），
+     活动期必须一起暂停；静止时恢复，观感不变。 */
+  .global-veil
 ) {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
