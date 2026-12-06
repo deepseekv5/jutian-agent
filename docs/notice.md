@@ -1,8 +1,10 @@
-<!-- id: 2026-12-06-v19.0.1 -->
+<!-- id: 2026-12-06-v19.0.2 -->
 <!-- level: info -->
 <!-- date: 2026-12-06 -->
 
 # 巨天 Agent 版本更新要点
+
+* **v19.0.2**：**修复「AI 打开网页只填了地址框、没真正执行前往」**。用户实测反馈：AI 调 browser_open 后地址框出现了网址，但网页本身没加载出来，得手动点「前往」。根因是侧栏 BrowserPane 只靠改 `<webview src>` 属性驱动导航——React 更新 src 属性在部分时机（webview 已挂载、或从非浏览器 tab 切回）只反映到地址框、guest 未发起真实导航。修法双保险：① `go()` 里在设完 URL 后显式调 `webview.loadURL(full)`（等价于用户按「前往」），webview 尚未挂载时由 ② `current` 变化的 effect 在挂载后补一次 `loadURL`——保证 AI 打开和用户手点「前往」都一定触发真实导航。实测连续打开两次不同网址、从非浏览器 tab 打开，guest 均真实加载（Example Domain / 必应搜索），verify + 快门禁全绿。
 
 * **v19.0.1**：**修复 v19.0.0 的两处"用户可见性"缺口——AI 看不到浏览器工具 + 侧栏 webview 不跟随面板尺寸**。用户实测反馈「AI 还是没有工具、侧栏还是没有浏览器、还是无法操作」——复盘确认功能代码其实都在，但卡在两个地方：① **Super/Ultra 内核用独立的 `GEMINI_TOOL_DEFS`（gemini 语义工具集）发工具给模型，与 `builtin-tools.json` 完全独立**——v19.0.0 只把 7 个 browser_* 加进了后者，Super 内核只发前者，所以 AI 亲口答「browser_open 不在当前可用工具清单中」。本版把 7 个 browser_* 同时登记进 `GEMINI_TOOL_DEFS`（`src/shared/ultra/tools.ts`），用户真实对话抓包确认 `/api/agent/run` 请求里已是 **65 个工具含全部 7 个 browser_***，AI 成功调用 `browser_open · 268ms` 并在侧栏打开 example.com（工具卡片可见）。② **Electron `<webview>` 的 guest 视口不随容器 CSS 尺寸变化**——窗口缩放/侧栏宽高变化/面板切换时网页内容与外框错位。新增 preload `resizeBrowserGuest` + 主进程 `browser-resize-guest`（guest `webContents.setSize`）+ BrowserPane 的 ResizeObserver，容器尺寸变化即同步 guest。实测 guest 视口 339×544→339×551 随容器 339×545→339×552 同步。③ 上一版误把浏览器做成独立标签页的方向已回退——严格保持「侧栏面板」方案（ChatSidePanel 的 文/端/浏/子/Git 那一行），没引入任何新入口页。verify + 快门禁全绿。
 

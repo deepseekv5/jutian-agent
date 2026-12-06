@@ -659,6 +659,12 @@ function BrowserPane({ externalUrl }: { externalUrl?: string }) {
     }
     setCurrent(full)
     setInput(full)
+    // v19.0.2：仅改 <webview src> 属性在某些时机只更新了地址框、guest 没真正导航
+    // （用户实测「AI 打开网页只输入到框里，没执行前往」）。显式调 webview.loadURL
+    // 等价于用户按「前往」，确保 guest 一定发起导航；首次挂载时 webview 还没有 ref，
+    // 由下方 current effect 在挂载后补一次。
+    const wv = webviewRef.current
+    if (wv && typeof wv.loadURL === 'function') { try { wv.loadURL(full) } catch { /* 首次挂载走 current effect */ } }
   }
 
   // AI 通过 browser_open 导航：外部 URL 变化时自动打开
@@ -669,6 +675,17 @@ function BrowserPane({ externalUrl }: { externalUrl?: string }) {
       go(externalUrl)
     }
   }, [externalUrl])
+
+  // v19.0.2：首次挂载时 go() 早于 webview ref 就绪，src 属性虽带 URL 但 guest
+  // 可能没发起导航。挂载后显式 loadURL 一次，保证「前往」一定执行。
+  const navigatedRef = useRef('')
+  useEffect(() => {
+    if (!current || !webviewRef.current) return
+    if (navigatedRef.current === current) return
+    navigatedRef.current = current
+    const wv = webviewRef.current
+    if (typeof wv.loadURL === 'function') { try { wv.loadURL(current) } catch {} }
+  }, [current])
 
   // webview 挂载后把 guest webContentsId 注册给主进程（serve.cjs 据此发键鼠事件）
   useEffect(() => {
