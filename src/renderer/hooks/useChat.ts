@@ -105,13 +105,22 @@ function patchAssistantFinal(
   assistantMsgId: string,
   patch: { content?: string; thinking?: string; tool_calls?: any[]; variants?: string[] },
 ): void {
-  setMessages(prev => prev.map(m => (m.id === assistantMsgId ? {
-    ...m,
-    ...(patch.content !== undefined ? { content: patch.content } : {}),
-    ...(patch.thinking !== undefined ? { thinking: patch.thinking } : {}),
-    ...(patch.tool_calls !== undefined ? { tool_calls: patch.tool_calls } : {}),
-    ...(patch.variants !== undefined ? { variants: patch.variants } : {}),
-  } : m)))
+  // 流畅度 v19.1.4：同 flush 路径——先查末尾（流式消息几乎总在最后），命中即
+  // 只复制数组外壳、复用全部前缀引用，让未变消息的 memo 全部 bail out。
+  setMessages(prev => {
+    const i = prev.length && prev[prev.length - 1].id === assistantMsgId
+      ? prev.length - 1 : prev.findIndex(m => m.id === assistantMsgId)
+    if (i < 0) return prev
+    const next = prev.slice()
+    next[i] = {
+      ...prev[i],
+      ...(patch.content !== undefined ? { content: patch.content } : {}),
+      ...(patch.thinking !== undefined ? { thinking: patch.thinking } : {}),
+      ...(patch.tool_calls !== undefined ? { tool_calls: patch.tool_calls } : {}),
+      ...(patch.variants !== undefined ? { variants: patch.variants } : {}),
+    }
+    return next
+  })
 }
 
 const isAudioAttached = (f: any): boolean => {
@@ -1000,9 +1009,19 @@ ${priorOutputs ? `前面 agent 已完成的工作（可基于它们继续）：$
       if (isTurboOn()) markTurboActive()   // 流式期间暂关实时模糊（保观感、提流畅）
       flushTimer = setTimeout(() => {
         flushTimer = null
-        setMessages(prev => prev.map(m =>
-          m.id === assistantMsg.id ? { ...m, content: fullContent, thinking: fullThinking || (m as any).thinking } : m
-        ))
+        // 流畅度 v19.1.4：流式消息永远是数组最后一条——此前每 flush 对全量
+        // 消息跑 .map（100 条 × 16ms = 6000 次对象判断/秒）。直接定位末尾，
+        // 复用前缀引用（也让 MessageBubble 的 memo 只失效最后一条）；
+        // 末尾不是目标时（并发追加）才回退到 indexOf 精确定位。
+        setMessages(prev => {
+          const i = prev.length && prev[prev.length - 1].id === assistantMsg.id
+            ? prev.length - 1
+            : prev.findIndex(m => m.id === assistantMsg.id)
+          if (i < 0) return prev
+          const next = prev.slice()
+          next[i] = { ...prev[i], content: fullContent, thinking: fullThinking || (prev[i] as any).thinking }
+          return next
+        })
       }, turboFlushMs)
     }
 
