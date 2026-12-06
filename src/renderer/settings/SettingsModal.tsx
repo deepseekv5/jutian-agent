@@ -3,6 +3,7 @@ import { useTheme, ACCENT_PRESETS, getAccentKey, setAccentKey, setCustomAccent, 
 import { useModalBehavior } from '../hooks/useModalBehavior';
 import { reportError } from '../app/ErrorToast';
 import { loadVisualSettings, saveVisualSettings, resolveWallpaper, DEFAULT_VISUAL, type VisualSettings } from '../store/visual';
+import { loadTurbo, saveTurbo } from '../store/turbo';
 import CliInstallModal from '../app/CliInstallModal';
 import { clearLocalChatData } from '../store/storage'
 import { useLanguage } from '../hooks/useLanguage';
@@ -92,6 +93,7 @@ const SEARCH_INDEX: { tab: TabId; label: string; labelEn?: string; desc: string;
   { tab: 'appearance', label: '朗读音色与语速', labelEn: 'TTS voice & speed', desc: '外观', keywords: 'tts 朗读 语音 音色 声音 语速 晓晓 云希 试听 voice speed' },
   { tab: 'appearance', label: '液态玻璃模糊强度', labelEn: 'Glass blur intensity', desc: '外观', keywords: 'glass blur 毛玻璃 模糊' },
   { tab: 'appearance', label: '液态玻璃开关', labelEn: 'Liquid Glass toggle', desc: '外观', keywords: 'liquid glass 液态玻璃 折射 弹性' },
+  { tab: 'appearance', label: '迅驰引擎', labelEn: 'Centrino Engine', desc: '外观', keywords: 'turbo 迅驰 性能 加速 快 流畅 模糊 动画' },
   { tab: 'appearance', label: '背景图片与透明度', labelEn: 'Background image & opacity', desc: '外观', keywords: 'background 背景 壁纸 透明度 wallpaper' },
   { tab: 'language', label: '界面语言', labelEn: 'Interface language', desc: '语言', keywords: 'language 语言 中文 english 中英文' },
   { tab: 'data', label: '会话数据统计 / 导入导出', labelEn: 'Session stats / import & export', desc: '数据', keywords: 'data 数据 导出 导入 备份 统计 清空' },
@@ -370,6 +372,8 @@ export default function SettingsModal({ settings, onSave, onClose, embedded = fa
   // 视觉设置：默认值、读写与壁纸回落规则统一走 store/visual，
   // 不再在这里内联复制一份（此前 App.tsx 与这里各写一份，改一处忘一处就会漂移）
   const [visual, setVisual] = useState<VisualSettings>(loadVisualSettings);
+  // 迅驰引擎（Beta）：单一开关源走 store/turbo，与 App 主界面实时同步
+  const [turbo, setTurbo] = useState(loadTurbo);
 
   function saveVisual(v: VisualSettings) { setVisual(v); saveVisualSettings(v); }
 
@@ -1662,6 +1666,18 @@ export default function SettingsModal({ settings, onSave, onClose, embedded = fa
               <Sub c={c} title={t('液态玻璃模糊强度', 'Glass Blur')}>
                 <input type="range" min={0} max={30} value={visual.glassBlur} onChange={e => saveVisual({ ...visual, glassBlur: Number(e.target.value) })} className="w-full h-1 rounded-full appearance-none cursor-pointer" style={{ accentColor: c.accent }} />
                 <div className="text-right text-[11px] font-mono mt-1" style={{ color: c.accent }}>{visual.glassBlur}px</div>
+              </Sub>
+              {/* 迅驰引擎（Beta，v19.1.0）：全局性能模式——智能保观感 + 动画提速 + 流式加速 */}
+              <Sub c={c} title={t('迅驰引擎 (Beta)', 'Centrino Engine (Beta)')}>
+                <div className="flex items-center justify-between p-3 rounded-lg mb-2" style={{ background: c.bgInput, border: `1px solid ${c.borderLight}` }}>
+                  <div className="min-w-0 pr-2">
+                    <div className="text-[13px] font-medium" style={{ color: c.textHead }}>{t('开启迅驰加速', 'Enable Centrino boost')}</div>
+                    <div className="text-[11px] mt-0.5 leading-relaxed" style={{ color: c.textTertiary }}>
+                      {t('智能保观感：静止时保持完整玻璃，滚动/打字/流式时暂关最贵的实时模糊；动画与入场提速；AI 首字更快。随时可关，观感不变。', 'Smart appearance-preserving: full glass when idle, pause the costly blur while scrolling/typing/streaming; faster animations and AI first-token. Toggle any time — look unchanged.')}
+                    </div>
+                  </div>
+                  <Toggle c={c} on={turbo} onClick={() => { const next = !turbo; setTurbo(next); saveTurbo(next) }} />
+                </div>
               </Sub>
               {/* 液态玻璃总开关（v18.5）：全应用折射高光/弹性反馈，一键关回纯净实底 */}
               <Sub c={c} title={t('液态玻璃', 'Liquid Glass')}>

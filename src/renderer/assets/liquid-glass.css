@@ -57,6 +57,38 @@ html[data-liquid-glass="on"] :is(
     var(--lg-shadow) !important;
 }
 
+/* ── 1b) 实时模糊的「无收益区」退出（v18.9.16 → v19.1.0 并入迅驰）──
+   工作台统计：174 个 backdrop-filter 元素里，92 个是活动栏 40×40 图标按钮、
+   28 个是 hover 才显形的关闭小按钮（opacity:0 仍在合成层参与重采样）、
+   18 个是 0×0 的 lg-lens 隐藏兜底——打开任意浮层时它们全部逐帧重采样。
+   三类无视觉收益（背景是静态纸面/纯色，模糊结果与纯色几乎无差），
+   退出实时模糊但保留上面的染色/高光/柔影。
+   （注：早前 A/B 的帧率数字受测量环境污染，已弃用——此处只依据元素计数与
+   背景性质判断，不做帧率收益断言。）
+   v19.1.0：并入迅驰引擎、仅在 data-turbo="1" 时生效——turbo 关闭时观感
+   与旧版逐像素一致，所有性能改动都由用户在设置里主动开启。 */
+html[data-turbo="1"][data-liquid-glass="on"] :is(
+  /* 隐藏/零尺寸：合成层白算 */
+  .lg-lens__fallback,
+  button:is([style*="opacity: 0"], [style*="opacity:0"]),
+  /* 透明态：hover/聚焦才显形的图标按钮（关闭×、更多…、徽标角标） */
+  button[class*="opacity-0"], [role="button"][class*="opacity-0"]
+) {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+/* 纯图标方钮（活动栏/工具栏/标签栏）：背后是纯色纸面，blur 无可见收益。
+   只对 40×40 以内的方形图标按钮生效——胶囊/文字按钮/输入框不在此列。
+   仅限非壁纸模式：壁纸模式下纸面半透，小按钮的模糊肉眼可见，保持不动。 */
+html[data-turbo="1"][data-liquid-glass="on"]:not([data-wallpaper="on"]) :is(
+  button.w-10.h-10, button.w-9.h-9, button.w-8.h-8, button.w-7.h-7,
+  button.w-6.h-6, button.w-5.h-5, button.w-4.h-4,
+  [role="button"].w-10.h-10, [role="button"].w-9.h-9, [role="button"].w-8.h-8
+) {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
 /* 玻璃填充：给按钮/胶囊/chip 一层乳白（桌面端按钮原本多为实色/透明，需显式补） */
 html[data-liquid-glass="on"]:not([data-wallpaper="on"]) :is(
   button:not(:disabled):not([style*="background"]):not([style*="background-color"]),
@@ -196,4 +228,20 @@ html[data-glass-lite="1"] :is(
   html[data-liquid-glass="on"] :is([class*="primary"], [class*="cta"], [class*="send"], [class*="accent"], button[style*="accent"]):not(:disabled):active {
     transform: none !important;
   }
+}
+
+/* ── 7) 迅驰引擎（Beta）：智能保观感实时模糊 ──
+   data-turbo="1" 由设置-外观页开关写入；data-turbo-active="1" 由 turbo.ts
+   在滚动/流式/工具活动的窗口期挂上、静止 150ms 摘掉。
+   活动期暂停最贵的 backdrop-filter 重采样（保留染色/高光/柔影），
+   静止即恢复完整玻璃——观感基本不变，动的时候流畅度大幅提升。 */
+html[data-turbo="1"][data-turbo-active="1"] :is(
+  button:not(:disabled), [role="button"]:not([aria-disabled="true"]),
+  input:not([type="range"]):not([type="checkbox"]), textarea, [contenteditable="true"],
+  [class*="tool-card"], [class*="search"], [class*="pill"], [class*="chip"],
+  [class*="segment"], [class*="switch"], [class*="slider"], [class*="popover"],
+  [class*="dropdown"], [class*="menu"], [class*="toast"], .glass-strong, .glass
+) {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
