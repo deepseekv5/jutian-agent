@@ -1,8 +1,10 @@
-<!-- id: 2026-12-07-v19.1.2 -->
+<!-- id: 2026-12-07-v19.1.3 -->
 <!-- level: info -->
 <!-- date: 2026-12-07 -->
 
 # 巨天 Agent 版本更新要点
+
+* **v19.1.3**：**流畅度第三轮——常驻开销与小动画清偿**。① **后台标签不轮询**：扩展清单 30s GET 与公告 60s GET 此前在窗口隐藏/切到别的 App 时照跑（白费网络+JSON 解析+state 更新），现都加 `document.hidden` 门卫；事件订阅（subscribeExts/storage/EVT）保证回前台不丢更新。② **入场动画 turbo 再提速**：每条消息/工具卡的 `.animate-fade-in` 在 turbo 下从 180ms 压到 90ms（实测 computed 0.18s→0.09s，turbo 关时保持原样）；修正 v19.1.2 把思考光环动画移到伪元素后，turbo 提速选择器仍指向旧父元素的遗漏（现同步到 `::after`/`::before`）。③ 全量 1697 测试 + verify + 快门禁全绿。
 
 * **v19.1.2**：**流畅度第二轮——CSS 合成层清偿**。① **全窗口蒙版纳入迅驰智能模糊**：`.global-veil`（开壁纸时全屏 fixed backdrop-filter，单个最贵元素）此前漏在 turbo 活动期排除列表外，现补上——滚动/流式时暂停整屏重采样，静止恢复。② **工具卡模糊的 `!important` 覆盖坑**：index.css 有无壁纸时 `.tool-card` 降级规则，但 liquid-glass.css 后加载且 `!important` 把它覆盖回去（实测工具卡仍 `blur(17.2px)` 白算）；现改在 turbo 作用域内用更高特异性显式排除，实测 turbo 关 `blur(17.2px)` / 开 `none`，opt-in 不误伤默认观感。③ **box-shadow 动画改合成层**：思考光环 `think-halo-pulse`/`think-halo-glow-pulse` 从 box-shadow 动画（无法 GPU 合成、每帧重绘）改为伪元素 `transform: scale + opacity`（均合成层），视觉几乎一致；reduced-motion 规则同步迁移到伪元素。④ **公式检测快筛**：`hasMathSyntax` 流式期间对增长的 content 反复跑 4 条含回溯的正则，先做 `indexOf('$'/'\\'/'[')` 字符快筛，绝大多数无公式消息一次线性扫描即返回。1697 测试 + verify + 快门禁全绿，vite 构建通过。
 

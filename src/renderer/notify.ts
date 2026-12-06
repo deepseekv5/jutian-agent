@@ -75,7 +75,8 @@ export function useNoticeBadge(): number {
     const h = () => setN(unreadCount())
     window.addEventListener(EVT, h)
     window.addEventListener('storage', h)
-    const iv = setInterval(() => { mergeServerNotices().then(() => setN(unreadCount())) }, 60000)
+    // 流畅度 v19.1.3：后台标签不拉公告（网络+JSON 解析白跑；回前台由事件/下次 tick 补）
+    const iv = setInterval(() => { if (!document.hidden) mergeServerNotices().then(() => setN(unreadCount())) }, 60000)
     return () => { window.removeEventListener(EVT, h); window.removeEventListener('storage', h); clearInterval(iv) }
   }, [])
   return n

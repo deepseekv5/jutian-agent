@@ -393,7 +393,9 @@ function MainApp() {
     window.addEventListener('extensions-changed', sync)
     // AI 在同会话里用 create_extension 生成后服务端无法直推渲染层，
     // 30s 轮询兜底（同会话内也能感知新扩展；成本低，仅一个 GET）
-    const iv = setInterval(sync, 30_000)
+    // 流畅度 v19.1.3：后台标签不轮询（Electron 隐藏窗口/切到别的 App 时
+    // 这个 GET 每 30s 白跑一次；exp 变更有 subscribeExts + 事件兜底，不丢更新）
+    const iv = setInterval(() => { if (!document.hidden) sync() }, 30_000)
     return () => { off(); clearInterval(iv); window.removeEventListener('extensions-changed', sync) }
   }, [])
 
