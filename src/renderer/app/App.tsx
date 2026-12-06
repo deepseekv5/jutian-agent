@@ -200,11 +200,24 @@ function MainApp() {
     }
   }, [tabs, activeTabId]);
 
-  // 记录激活过的标签：切走后仍保持挂载（状态不丢），但懒加载 chunk 只在首次激活时下载
+  // 记录激活过的标签：切走后保持挂载（状态不丢），但懒加载 chunk 只在首次激活时下载。
+  // 流畅度 v19.1.6：此前 everMounted 只增不减——开 15 个会话就常驻 15 棵完整 ChatView
+  // （实测 +5402 DOM 节点 / +900 监听器），长会话越用越卡。改为只保留最近 8 个激活过的
+  // 标签挂载；更早的卸载（草稿/消息都持久化在 storage，重新激活时重建，状态不丢）。
+  const MAX_MOUNTED_TABS = 8
   useEffect(() => {
     if (!activeTabId) return;
-    setEverMounted(prev => (prev.has(activeTabId) ? prev : new Set(prev).add(activeTabId)));
-  }, [activeTabId]);
+    setEverMounted(prev => {
+      const next = new Set(prev).add(activeTabId)
+      if (next.size <= MAX_MOUNTED_TABS) return next
+      // 按 tabs 顺序保最近激活的（tabs 里越靠后越新；当前激活的必留）
+      const keep = new Set<string>([activeTabId])
+      for (let i = tabs.length - 1; i >= 0 && keep.size < MAX_MOUNTED_TABS; i--) {
+        if (next.has(tabs[i].id)) keep.add(tabs[i].id)
+      }
+      return keep
+    });
+  }, [activeTabId, tabs])
 
   // 首帧引导：loaded 落定且尚无任何标签时建一个默认对话（仅此一次，之后靠用户操作增删标签）
   useEffect(() => {
