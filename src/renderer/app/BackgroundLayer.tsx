@@ -34,17 +34,24 @@ export default function BackgroundLayer({ bgImage, opacity: bgOpacity, liquidGla
   const ext = bgImage.split('.').pop()?.toLowerCase() || 'mp4'
   const mimeType = ext === 'mov' ? 'video/quicktime' : `video/${ext}`
 
-  // 窗口隐藏/不可见时暂停视频
+  // 窗口隐藏/不可见时暂停视频；迅驰引擎的活动期（滚动/流式/工具）也暂停视频解码——
+  // 全屏视频解码 + filter 合成是持续开销，与「智能模糊」同一策略：动的时候让路、静止恢复。
   useEffect(() => {
     if (!isVideo) return
-    const onVis = () => {
+    const turbo = document.documentElement.getAttribute('data-turbo') === '1'
+    const sync = () => {
       const v = videoRef.current
       if (!v) return
-      if (document.hidden) v.pause()
+      const active = turbo && document.documentElement.getAttribute('data-turbo-active') === '1'
+      if (document.hidden || active) v.pause()
       else v.play().catch(() => {})
     }
-    document.addEventListener('visibilitychange', onVis)
-    return () => document.removeEventListener('visibilitychange', onVis)
+    document.addEventListener('visibilitychange', sync)
+    window.addEventListener('turbo-changed', sync)
+    // turbo-active attribute 由 turbo.ts 挂摘，用 MutationObserver 监听（无 rAF 轮询开销）
+    const mo = new MutationObserver(sync)
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-turbo-active'] })
+    return () => { document.removeEventListener('visibilitychange', sync); window.removeEventListener('turbo-changed', sync); mo.disconnect() }
   }, [isVideo])
 
   if (!bgImage) {

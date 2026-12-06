@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, lazy, Suspense } from 'react';
 import { useSettings } from '../hooks/useSettings';
 import { useSessions } from '../hooks/useSessions';
 import { ThemeProvider, useTheme } from '../hooks/useTheme';
@@ -988,17 +988,30 @@ function MainApp() {
 
   const mainAreaStyle = { position: 'relative' as const, zIndex: 1, ['--kb-inset' as string]: `${kbInset}px` } as React.CSSProperties;
 
+  // 流畅度 v19.1.1：CodexRail/CodexHome 已 memo，传给它们的回调必须引用稳定，
+  // 否则每次流式 flush 新建闭包照样击穿 memo。用 ref 转发到最新 handler
+  // （而非 deps=[] 冻结——那会把 tabs/settings 冻结成首帧快照，见历史教训）。
+  const railCbsRef = useRef({ handleSelectSession, handleCreateSession, openTab, handleDeleteSession, updateTitle })
+  railCbsRef.current = { handleSelectSession, handleCreateSession, openTab, handleDeleteSession, updateTitle }
+  const railCbs = useMemo(() => ({
+    onSelect: (sid: string) => railCbsRef.current.handleSelectSession(sid),
+    onCreate: () => { void railCbsRef.current.handleCreateSession() },
+    onOpenTab: (type: PageType) => railCbsRef.current.openTab(type),
+    onSearch: () => setCmdOpen(true),
+    onCollapse: () => setSidebarCollapsed(true),
+    onExpand: () => setSidebarCollapsed(false),
+    onHome: () => railCbsRef.current.openTab('newtab'),
+    onDelete: (id: string) => { void railCbsRef.current.handleDeleteSession(id) },
+    onRename: (id: string, title: string) => railCbsRef.current.updateTitle(id, title),
+    onAsk: (text: string) => window.dispatchEvent(new CustomEvent('jutian-minimal-ask', { detail: text })),
+  }), [])
+
   // v15.7.2「所有界面都要」：Codex 左骨架（活动栏+会话栏）常驻，
   // 右侧仍是完整工作台——多标签条、页面内容、状态栏、所有面板入口与按钮全部保留。
   if (codexShell) return (
     <div className="h-screen w-screen overflow-hidden flex" style={{ background: 'var(--jt-paper)' }}>
       <CodexRail sessions={sessions} activeId={activeId} activeType={activeTab?.type || 'newtab'} sessionsLoaded={sessionsLoaded}
-        onSelect={(sid) => handleSelectSession(sid)} onCreate={() => handleCreateSession()}
-        onOpenTab={(type) => openTab(type)} onSearch={() => setCmdOpen(true)}
-        onCollapse={() => setSidebarCollapsed(true)} onExpand={() => setSidebarCollapsed(false)}
-        collapsed={sidebarCollapsed} onHome={() => openTab('newtab')}
-        onDelete={(id) => handleDeleteSession(id)}
-        onRename={(id, title) => { updateTitle(id, title) }} />
+        {...railCbs} collapsed={sidebarCollapsed} />
       <div className="flex-1 flex flex-col min-w-0 h-full">
         {!immersive && <TabBar
           tabs={tabs} activeTabId={activeTab?.id || ''} onSelect={setActiveTabId} onClose={closeTab}
@@ -1016,8 +1029,7 @@ function MainApp() {
                 <ErrorBoundary inline resetKey={`${tab.id}:${tab.sessionId || tab.refId || ''}`} label="这个页面加载出错了">
                   <Suspense fallback={<TabFallback />}>
                     {tab.type === 'newtab'
-                      ? <CodexHome onAsk={(text) => window.dispatchEvent(new CustomEvent('jutian-minimal-ask', { detail: text }))}
-                          onOpenTab={(type) => openTab(type)} onCreate={() => handleCreateSession()}
+                      ? <CodexHome onAsk={railCbs.onAsk} onOpenTab={railCbs.onOpenTab} onCreate={railCbs.onCreate}
                           modelLabel={settings.model}
                           workLabel={(() => { const w = settings.workDir || ''; const seg = w.replace(/[\\/]+$/, '').split(/[\\/]/).pop(); return seg || '' })()} />
                       : renderTabBody(tab)}

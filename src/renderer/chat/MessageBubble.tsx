@@ -16,7 +16,10 @@ import { hhmm } from '../utils/datetime'
 import { drawShareCard, downloadDataUrl } from '../utils/shareCard'
 import { fetchCompat } from '../api'
 
-export function ToolCallCard({ tool }: { tool: ToolCall }) {
+/** 流畅度 v19.1.1：memo 化——流式每 flush 重建 tool 对象（:817 内联），
+ *  未 memo 时每张卡重跑 args JSON.stringify/正则摘要。按值比较字段，
+ *  字段不变即 bail out（tool 对象是新建的，引用比较无意义）。 */
+export const ToolCallCard = memo(function ToolCallCard({ tool }: { tool: ToolCall }) {
   const { c } = useTheme()
   // v16.3.5：运行中默认展开——用户要能看到「AI 正在写什么」；
   // 此前参数面板默认折叠，流式期间只显示「写入 N 行」，内容完全不可见。
@@ -146,7 +149,11 @@ export function ToolCallCard({ tool }: { tool: ToolCall }) {
       )}
     </div>
   )
-}
+}, (prev, next) => {
+  const a = prev.tool, b = next.tool
+  return a.id === b.id && a.name === b.name && a.arguments === b.arguments &&
+    a.status === b.status && a.result === b.result
+})
 
 /** 工具结果展示截断（v17.0.2，与原内联表达式等价） */
 function truncateForDisplay(result: string): string {

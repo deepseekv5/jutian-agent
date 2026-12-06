@@ -226,9 +226,12 @@ export default function ChatView({ messages, streamingId, chatMode = 'general', 
   // 大会话首屏只挂最近 30 条——DOM 减半、markdown 解析减半；中小会话仍全量渲染。
   // null = 未定：messages 异步加载完成后按长度分级（>200 只留 30，否则全量）
   const [msgWindow, setMsgWindow] = useState<number | null>(null)
+  // 流畅度 v19.1.1：turbo 开启时更早分级窗口化（>80 条只挂最近 30），
+  // 未开时保持原阈值 200——性能改动 opt-in、观感/功能不变。
+  const turboWindow = typeof document !== 'undefined' && document.documentElement.getAttribute('data-turbo') === '1'
   // 会话图片画廊（v14.22.0）：聚合全部消息里的图片，覆盖层浏览/放大/下载
   const [gallery, setGallery] = useState<{ open: boolean; cur: number }>({ open: false, cur: 0 })
-  const effectiveWindow = msgWindow ?? (messages.length > 200 ? 30 : messages.length)
+  const effectiveWindow = msgWindow ?? (messages.length > (turboWindow ? 80 : 200) ? 30 : messages.length)
 
   // 性能（v18.7.0）：此前 useMemo([messages]) 在流式期间每 ~50ms flush 都对全部消息
   // 正文跑一遍图片正则（O(全部消息字符数)），长会话流式时是纯浪费。
@@ -349,17 +352,30 @@ export default function ChatView({ messages, streamingId, chatMode = 'general', 
   }, [messages, streamingId])
 
   // 搜索：内容过滤命中 → ↑↓ 循环定位
+  // 流畅度 v19.1.1：流式期间 messages 每 16-50ms flush 一次，此前每次都全量
+  // 重扫 + setHitCursor(0)（搜索位置被弹回第一条）。改为流式时 150ms 去抖，
+  // 命中列表不变时保留原数组引用（避免触发整列表重渲）且不重置光标。
+  const searchHitsRef = useRef<number[]>([])
   useEffect(() => {
-    if (!searchQ.trim()) { setSearchHits(prev => prev.length ? [] : prev); return }
+    if (!searchQ.trim()) { setSearchHits(prev => prev.length ? [] : prev); searchHitsRef.current = []; return }
     const q = searchQ.toLowerCase()
-    const hits = messages.reduce<number[]>((acc, m, i) => {
-      if ((m.content || '').toLowerCase().includes(q)) acc.push(i)
-      return acc
-    }, [])
-    setSearchHits(hits)
-    setHitCursor(0)
-    if (hits.length > 0) setTimeout(() => scrollToMessage(hits[0]), 30)
-  }, [searchQ, messages, scrollToMessage])
+    const run = () => {
+      const hits = messages.reduce<number[]>((acc, m, i) => {
+        if ((m.content || '').toLowerCase().includes(q)) acc.push(i)
+        return acc
+      }, [])
+      const prev = searchHitsRef.current
+      const same = prev.length === hits.length && prev.every((v, i) => v === hits[i])
+      if (same) return
+      searchHitsRef.current = hits
+      setSearchHits(hits)
+      setHitCursor(0)
+      if (hits.length > 0) setTimeout(() => scrollToMessage(hits[0]), 30)
+    }
+    if (streamingId === null) { run(); return }
+    const t = setTimeout(run, 150)
+    return () => clearTimeout(t)
+  }, [searchQ, messages, scrollToMessage, streamingId])
 
   // 全局快捷键：Cmd+F 开搜索 / Esc 关闭
   useEffect(() => {
