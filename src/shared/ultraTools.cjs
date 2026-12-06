@@ -258,6 +258,55 @@ var GEMINI_TOOL_DEFS = [
     name: "list_mcp_resources",
     description: "Lists resources exposed by connected MCP servers.",
     parameters: { type: "object", properties: { serverName: { type: "string" } }, required: [] }
+  },
+  // ─── v19.0.1 Browser Use（Super/Ultra 内核专用工具集）──
+  // 这套 GEMINI_TOOL_DEFS 与 builtin-tools.json 独立，Super 内核只发这里声明的工具，
+  // 故 browser_* 必须在此再登记一次，否则模型看不到（用户实测 AI 答「不在可用工具清单」）。
+  {
+    name: "browser_open",
+    description: "\u5728\u5DE8\u5929 Agent \u5185\u7F6E\u4FA7\u680F\u6D4F\u89C8\u5668\u6253\u5F00\u7F51\u9875\uFF08\u975E\u7CFB\u7EDF\u6D4F\u89C8\u5668\uFF09\uFF0C\u7528\u6237\u80FD\u5B9E\u65F6\u770B\u5230\u3002\u7528\u6237\u8BF4\u300C\u5728\u4FA7\u680F\u6253\u5F00\u7F51\u9875\u300D\u300C\u5E2E\u6211\u6253\u5F00 XXX\u300D\u65F6\u7528\u3002\u6253\u5F00\u540E\u53EF\u7528 browser_snapshot / browser_screenshot \u67E5\u770B\u518D\u64CD\u4F5C\u3002",
+    parameters: { type: "object", properties: { url: { type: "string", description: "http/https \u7F51\u5740" } }, required: ["url"] }
+  },
+  {
+    name: "browser_screenshot",
+    description: "\u622A\u53D6\u4FA7\u680F\u6D4F\u89C8\u5668\u5F53\u524D\u7F51\u9875\u753B\u9762\uFF0C\u8FD4\u56DE\u56FE\u7247\u4F9B\u4F60\u67E5\u770B\u9875\u9762\u89C6\u89C9\u72B6\u6001\u3002\u914D\u5408 browser_snapshot \u4F7F\u7528\u6548\u679C\u6700\u597D\u3002",
+    parameters: { type: "object", properties: {}, required: [] }
+  },
+  {
+    name: "browser_snapshot",
+    description: "\u63D0\u53D6\u4FA7\u680F\u6D4F\u89C8\u5668\u5F53\u524D\u7F51\u9875\u6240\u6709\u53EF\u4EA4\u4E92\u5143\u7D20\uFF08\u94FE\u63A5/\u6309\u94AE/\u8F93\u5165\u6846\uFF09\u7684\u6587\u5B57\u4E0E\u5750\u6807\uFF0C\u8FD4\u56DE\u7F16\u53F7\u6E05\u5355\u3002\u7528 browser_click \u7684 index \u70B9\u51FB\u5BF9\u5E94\u5143\u7D20\u3002",
+    parameters: { type: "object", properties: {}, required: [] }
+  },
+  {
+    name: "browser_click",
+    description: "\u5728\u4FA7\u680F\u6D4F\u89C8\u5668\u70B9\u51FB\uFF1A\u4F20 index\uFF08browser_snapshot \u7F16\u53F7\uFF09\u6216 x/y \u5750\u6807\u3002\u7528\u6237\u4F1A\u5B9E\u65F6\u770B\u5230\u5E26 AI \u6807\u8BC6\u7684\u5149\u6807\u79FB\u52A8\u70B9\u51FB\u3002",
+    parameters: { type: "object", properties: {
+      index: { type: "number", description: "browser_snapshot \u8FD4\u56DE\u7684\u5143\u7D20\u7F16\u53F7" },
+      x: { type: "number", description: "X \u5750\u6807\uFF08CSS \u50CF\u7D20\uFF09" },
+      y: { type: "number", description: "Y \u5750\u6807" }
+    }, required: [] }
+  },
+  {
+    name: "browser_type",
+    description: "\u5728\u4FA7\u680F\u6D4F\u89C8\u5668\u805A\u7126\u7684\u8F93\u5165\u6846\u8F93\u5165\u6587\u5B57\u3002\u53EF\u5148 browser_click \u70B9\u8F93\u5165\u6846\uFF0C\u6216\u7528 index \u76F4\u63A5\u805A\u7126 snapshot \u4E2D\u8BE5\u7F16\u53F7\u7684\u8F93\u5165\u6846\u3002",
+    parameters: { type: "object", properties: {
+      text: { type: "string", description: "\u8981\u8F93\u5165\u7684\u6587\u5B57" },
+      index: { type: "number", description: "\u53EF\u9009\uFF1A\u5148\u805A\u7126\u8BE5\u7F16\u53F7\u7684\u8F93\u5165\u6846" }
+    }, required: ["text"] }
+  },
+  {
+    name: "browser_scroll",
+    description: "\u6EDA\u52A8\u4FA7\u680F\u6D4F\u89C8\u5668\u7F51\u9875\u3002deltaY \u6B63\u6570\u5411\u4E0B\u3001\u8D1F\u6570\u5411\u4E0A\u3002",
+    parameters: { type: "object", properties: {
+      x: { type: "number", description: "\u9F20\u6807 X\uFF08\u9ED8\u8BA4 400\uFF09" },
+      y: { type: "number", description: "\u9F20\u6807 Y\uFF08\u9ED8\u8BA4 300\uFF09" },
+      deltaY: { type: "number", description: "\u6EDA\u52A8\u50CF\u7D20\uFF0C\u6B63\u6570\u5411\u4E0B" }
+    }, required: ["deltaY"] }
+  },
+  {
+    name: "browser_release",
+    description: "\u7ED3\u675F AI \u5BF9\u4FA7\u680F\u7F51\u9875\u7684\u64CD\u63A7\uFF0C\u628A\u63A7\u5236\u6743\u4EA4\u8FD8\u7528\u6237\uFF0C\u79FB\u9664 AI \u5149\u6807\u3002\u5B8C\u6210\u7F51\u9875\u64CD\u4F5C\u540E\u8C03\u7528\u3002",
+    parameters: { type: "object", properties: {}, required: [] }
   }
 ];
 function getToolSet(model) {

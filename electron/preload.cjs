@@ -76,6 +76,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 渲染层把 webview guest 的 webContentsId 注册给主进程（serve.cjs 据此发真实键鼠事件）
   registerBrowserGuest: (id) => ipcRenderer.invoke('browser-register-guest', id),
   unregisterBrowserGuest: (id) => ipcRenderer.invoke('browser-unregister-guest', id),
+  // 侧栏面板尺寸变化时同步 guest 视口（webview 不自动跟随容器）
+  resizeBrowserGuest: (width, height) => ipcRenderer.invoke('browser-resize-guest', { width, height }),
   // 主进程 → 渲染：导航到 AI 指定的 URL
   onBrowserNavigate: (cb) => {
     const h = (_e, url) => cb(url)

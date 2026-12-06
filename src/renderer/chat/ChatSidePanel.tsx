@@ -691,6 +691,29 @@ function BrowserPane({ externalUrl }: { externalUrl?: string }) {
     }
   }, [current ? 1 : 0])
 
+  // v19.0.1：webview guest 视口不随容器 CSS 尺寸自动变化（窗口缩放/侧栏宽高变化
+  // 时网页内容与外框错位）。用 ResizeObserver 把容器尺寸推给 guest.setSize，
+  // 同时让 AI 光标的坐标基准（guest CSS 像素）始终与可见 webview 一致。
+  const hostRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!current || !hostRef.current) return
+    const api = window.electronAPI as any
+    if (!api?.resizeBrowserGuest) return
+    const host = hostRef.current
+    let raf = 0
+    const push = () => {
+      const r = host.getBoundingClientRect()
+      if (r.width > 0 && r.height > 0) api.resizeBrowserGuest(r.width, r.height)
+    }
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(push)
+    })
+    ro.observe(host)
+    push()
+    return () => { ro.disconnect(); cancelAnimationFrame(raf) }
+  }, [current])
+
   // 主进程推送的 AI 光标坐标 / 操控状态
   useEffect(() => {
     const api = window.electronAPI as any
@@ -722,7 +745,7 @@ function BrowserPane({ externalUrl }: { externalUrl?: string }) {
           AI 正在操作此网页 · 你随时可以自己点击接管
         </div>
       )}
-      <div className="flex-1 min-h-0 relative" style={{ background: c.bgInput }}>
+      <div ref={hostRef} className="flex-1 min-h-0 relative" style={{ background: c.bgInput }}>
         {current ? (
           <>
             <webview

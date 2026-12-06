@@ -1,8 +1,10 @@
-<!-- id: 2026-12-05-v19.0.0 -->
+<!-- id: 2026-12-06-v19.0.1 -->
 <!-- level: info -->
-<!-- date: 2026-12-05 -->
+<!-- date: 2026-12-06 -->
 
 # 巨天 Agent 版本更新要点
+
+* **v19.0.1**：**修复 v19.0.0 的两处"用户可见性"缺口——AI 看不到浏览器工具 + 侧栏 webview 不跟随面板尺寸**。用户实测反馈「AI 还是没有工具、侧栏还是没有浏览器、还是无法操作」——复盘确认功能代码其实都在，但卡在两个地方：① **Super/Ultra 内核用独立的 `GEMINI_TOOL_DEFS`（gemini 语义工具集）发工具给模型，与 `builtin-tools.json` 完全独立**——v19.0.0 只把 7 个 browser_* 加进了后者，Super 内核只发前者，所以 AI 亲口答「browser_open 不在当前可用工具清单中」。本版把 7 个 browser_* 同时登记进 `GEMINI_TOOL_DEFS`（`src/shared/ultra/tools.ts`），用户真实对话抓包确认 `/api/agent/run` 请求里已是 **65 个工具含全部 7 个 browser_***，AI 成功调用 `browser_open · 268ms` 并在侧栏打开 example.com（工具卡片可见）。② **Electron `<webview>` 的 guest 视口不随容器 CSS 尺寸变化**——窗口缩放/侧栏宽高变化/面板切换时网页内容与外框错位。新增 preload `resizeBrowserGuest` + 主进程 `browser-resize-guest`（guest `webContents.setSize`）+ BrowserPane 的 ResizeObserver，容器尺寸变化即同步 guest。实测 guest 视口 339×544→339×551 随容器 339×545→339×552 同步。③ 上一版误把浏览器做成独立标签页的方向已回退——严格保持「侧栏面板」方案（ChatSidePanel 的 文/端/浏/子/Git 那一行），没引入任何新入口页。verify + 快门禁全绿。
 
 * **v19.0.0**：**史诗功能 Browser Use——AI 直接操作侧栏网页，实时光标对用户可见**。用户要的是「AI 能像人一样操作网页，而且我能看到它在点哪」——本轮一次交付完整闭环。① **7 个浏览器工具**：`browser_open`（侧栏打开网址，非系统浏览器）、`browser_screenshot`（截当前网页返回图片，内核转多模态让 AI 真看到画面）、`browser_snapshot`（提取所有可交互元素的文字+CSS 像素坐标编号清单）、`browser_click`（按 index 或坐标点击）、`browser_type`（聚焦输入框并输入）、`browser_scroll`、`browser_release`（交还控制权）。② **主进程直控**：serve.cjs 本就由 Electron 主进程 `require` 加载，新增 preload `registerBrowserGuest` 让侧栏 webview 把 guest webContentsId 注册进来，工具直接 `webContents.fromId()` 操作——无需屏幕录制/辅助功能权限、不依赖已移除的 cliclick。③ **实测纠正两处坑**：`sendInputEvent` 在 DPR>1 屏上坐标被缩放（点 (164,475) 实际落在 (124,361)，点错元素）、mouseWheel 符号还相反——改用 guest 的 CDP `Input.dispatchMouseEvent`，坐标与快照/画面一致，实测点击「Learn more」成功跳转到 iana.org；`capturePage` 返回设备像素（339px 宽→892px），缩回 CSS 像素让画面尺寸与坐标统一。④ **实时可见光标**：AI 每次操作前经 IPC 推 move/down/up 三连坐标，侧栏网页上方叠一个 `pointer-events:none` 的白色箭头 + 蓝色「AI」徽标，带平滑移动与点击涟漪——用户看得见 AI 每一步、随时可自己点击接管；顶部还显示「AI 正在操作此网页」状态条。⑤ **任意页面可触发**：App 常驻订阅 `browser-navigate`，无论当前在哪个页签，AI 都能打开侧栏浏览器并自动建好宿主页。实测闭环：打开→滚动→快照→点击跳转→实时光标→截图 全绿，1697 测试 + 快门禁全部通过。
 

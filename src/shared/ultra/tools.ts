@@ -219,6 +219,55 @@ export const GEMINI_TOOL_DEFS: ToolDef[] = [
     description: 'Lists resources exposed by connected MCP servers.',
     parameters: { type: 'object', properties: { serverName: { type: 'string' } }, required: [] },
   },
+  // ─── v19.0.1 Browser Use（Super/Ultra 内核专用工具集）──
+  // 这套 GEMINI_TOOL_DEFS 与 builtin-tools.json 独立，Super 内核只发这里声明的工具，
+  // 故 browser_* 必须在此再登记一次，否则模型看不到（用户实测 AI 答「不在可用工具清单」）。
+  {
+    name: 'browser_open',
+    description: '在巨天 Agent 内置侧栏浏览器打开网页（非系统浏览器），用户能实时看到。用户说「在侧栏打开网页」「帮我打开 XXX」时用。打开后可用 browser_snapshot / browser_screenshot 查看再操作。',
+    parameters: { type: 'object', properties: { url: { type: 'string', description: 'http/https 网址' } }, required: ['url'] },
+  },
+  {
+    name: 'browser_screenshot',
+    description: '截取侧栏浏览器当前网页画面，返回图片供你查看页面视觉状态。配合 browser_snapshot 使用效果最好。',
+    parameters: { type: 'object', properties: {}, required: [] },
+  },
+  {
+    name: 'browser_snapshot',
+    description: '提取侧栏浏览器当前网页所有可交互元素（链接/按钮/输入框）的文字与坐标，返回编号清单。用 browser_click 的 index 点击对应元素。',
+    parameters: { type: 'object', properties: {}, required: [] },
+  },
+  {
+    name: 'browser_click',
+    description: '在侧栏浏览器点击：传 index（browser_snapshot 编号）或 x/y 坐标。用户会实时看到带 AI 标识的光标移动点击。',
+    parameters: { type: 'object', properties: {
+      index: { type: 'number', description: 'browser_snapshot 返回的元素编号' },
+      x: { type: 'number', description: 'X 坐标（CSS 像素）' },
+      y: { type: 'number', description: 'Y 坐标' },
+    }, required: [] },
+  },
+  {
+    name: 'browser_type',
+    description: '在侧栏浏览器聚焦的输入框输入文字。可先 browser_click 点输入框，或用 index 直接聚焦 snapshot 中该编号的输入框。',
+    parameters: { type: 'object', properties: {
+      text: { type: 'string', description: '要输入的文字' },
+      index: { type: 'number', description: '可选：先聚焦该编号的输入框' },
+    }, required: ['text'] },
+  },
+  {
+    name: 'browser_scroll',
+    description: '滚动侧栏浏览器网页。deltaY 正数向下、负数向上。',
+    parameters: { type: 'object', properties: {
+      x: { type: 'number', description: '鼠标 X（默认 400）' },
+      y: { type: 'number', description: '鼠标 Y（默认 300）' },
+      deltaY: { type: 'number', description: '滚动像素，正数向下' },
+    }, required: ['deltaY'] },
+  },
+  {
+    name: 'browser_release',
+    description: '结束 AI 对侧栏网页的操控，把控制权交还用户，移除 AI 光标。完成网页操作后调用。',
+    parameters: { type: 'object', properties: {}, required: [] },
+  },
 ]
 
 /** 模型族工具集（coreTools.ts getToolSet 语义） */

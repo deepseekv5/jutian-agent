@@ -395,6 +395,21 @@ function setupIPC() {
     if (globalThis.__aiBrowserGuest && globalThis.__aiBrowserGuest.id === id) globalThis.__aiBrowserGuest = null
     return { ok: true }
   })
+  // v19.0.1：侧栏面板尺寸变化时把 guest 视口同步到容器大小——Electron <webview>
+  // 在容器 CSS 尺寸改变（窗口缩放/侧栏收起展开/面板切换）后 guest 视口不会自动跟随，
+  // 导致网页内容与外框错位。由渲染层 ResizeObserver 驱动这里 setSize。
+  ipcMain.handle('browser-resize-guest', (_e, payload) => {
+    const reg = globalThis.__aiBrowserGuest
+    if (!reg) return { ok: false }
+    try {
+      const wc = webContents.fromId(reg.id)
+      if (!wc || wc.isDestroyed()) return { ok: false }
+      const w = Math.max(1, Math.round(Number(payload?.width) || 0))
+      const h = Math.max(1, Math.round(Number(payload?.height) || 0))
+      wc.setSize({ width: w, height: h })
+      return { ok: true, width: w, height: h }
+    } catch (e) { return { ok: false, error: e.message } }
+  })
 
   // File access security
   ipcMain.handle('get-file-access', () => securityConfig)
