@@ -69,6 +69,7 @@ const HarnessPanel = lazy(() => import('./HarnessPanel'));
 const FreeModelsPanel = lazy(() => import('../panels/FreeModelsPanel'));
 const PersonaChatTab = lazy(() => import('../panels/persona/PersonaChatTab'));
 const DocsPanel = lazy(() => import('../panels/DocsPanel'));
+const BoxPlayPanel = lazy(() => import('../panels/BoxPlayPanel'));
 const GongwenDesk = lazy(() => import('../panels/GongwenDesk'));
 const LegalPage = lazy(() => import('../legal/LegalPage'));
 import LegalGate, { hasLegalConsent } from '../legal/LegalGate';
@@ -986,6 +987,8 @@ function MainApp() {
         return <MissionsPanel onClose={() => closeTab(tab.id)} />;
       case 'devices':
         return <DevicesPanel onClose={() => closeTab(tab.id)} />;
+      case 'boxplay':
+        return <BoxPlayPanel onClose={() => closeTab(tab.id)} settings={settings} />;
       case 'compare':
         return <ComparePanel settings={settings} onClose={() => closeTab(tab.id)} />;
       case 'about':

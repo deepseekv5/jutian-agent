@@ -162,9 +162,11 @@ async function startServer() {
   process.env.PORT = '3211'
   process.env.AI_FILE_LOCK = 'on'
   if (!IS_WIN) process.env.HF_HOME = HF_HOME
+  // v19.2.0：~/.local/bin 加入 PATH——boxplay-cli、项目自带 node 等都在这里；
+  // GUI 启动的 App 自带 PATH 往往不含它，导致子进程 spawn ENOENT。
   const extraPaths = IS_WIN
     ? [pythonBinDir, path.join(process.env.SystemRoot || 'C:\\Windows', 'System32')]
-    : [pythonBinDir, '/opt/homebrew/bin', '/usr/local/bin']
+    : [pythonBinDir, path.join(require('os').homedir(), '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin']
   process.env.PATH = `${extraPaths.join(IS_WIN ? ';' : ':')}${IS_WIN ? ';' : ':'}${process.env.PATH}`
 
   log(`Loading serve.cjs from: ${serveJs}`)

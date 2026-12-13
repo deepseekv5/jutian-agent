@@ -190,6 +190,36 @@ var sharedDb = null;
 var mcp = (() => { try { const m = require("./src/shared/mcp.cjs"); m.init(DATA_DIR); return m; } catch (e) { console.error("mcp.cjs load failed:", e.message); return null; } })();
 try { sharedDb = require("./src/shared/db.cjs"); } catch (e) { console.error("db.cjs load failed:", e.message); }
 
+/* ─── BoxPlay（v19.2.0）：CLI 探测 + 共享 Skills 预装 + MCP 自动注册 ───
+ * 目标「AI 完整预装所有功能」：把 boxplay mcp（24 个工具）注册为内置 MCP 服务，
+ * AI 侧经 /api/mcp/tools 合并进工具清单（useChat.ts），四个官方 Skill 复制进
+ * 应用技能库让 list_skills/load_skill 可见。全幂等：用户手动停用的服务不重启。 */
+type BoxplayProvision = { ok: boolean; cached?: boolean; error?: string; cli?: string; mcp?: string; skills?: { installed: string[]; skipped: string[]; missing: string[] } };
+type McpServerRow = { id: string; name: string; command?: string; enabled?: boolean; running?: boolean; toolCount?: number | null; lastError?: string };
+var boxplay = (() => { try { return require("./src/shared/boxplay.cjs"); } catch (e) { console.error("boxplay.cjs load failed:", e.message); return null; } })();
+var __boxplayReady = false;
+function ensureBoxplayIntegration(force?: boolean): BoxplayProvision {
+  try {
+    if (!boxplay) return { ok: false, error: "boxplay.cjs 未加载" };
+    if (__boxplayReady && !force) return { ok: true, cached: true };
+    const cli = boxplay.detectCli();
+    if (!cli) return { ok: false, error: "未检测到 boxplay CLI（npm i -g boxplay-cli 或 boxplay setup）" };
+    const skills = boxplay.installSkills();
+    let mcpState = "skipped";
+    if (mcp) {
+      const list = mcp.listServers() as McpServerRow[];
+      const cur = list.find((x) => x.id === "boxplay" || x.name === "boxplay");
+      const want = { id: "boxplay", name: "boxplay", type: "stdio", command: cli, args: ["mcp"], enabled: true };
+      if (!cur) { mcp.upsertServer(want); mcpState = "added"; }
+      else if (cur.enabled === false && !force) { mcpState = "disabled-by-user"; }
+      else if (cur.command !== cli) { mcp.upsertServer({ ...want, enabled: cur.enabled !== false }); mcpState = "path-updated"; }
+      else mcpState = "already";
+    }
+    __boxplayReady = true;
+    return { ok: true, cli, skills, mcp: mcpState };
+  } catch (e) { return { ok: false, error: (e as Error).message }; }
+}
+
 // ─── 文件空间（v13.8）：默认工作区自动就位，用户无需手动创建文件夹 ───
 // 位置：数据目录下的 workspace（桌面 ~/.lyclaw/workspace，手机 filesDir/.lyclaw/workspace）
 // 手机本地版/桌面端统一从这里起步；用户之后可在设置里改成任何目录。
@@ -4274,7 +4304,22 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
         const __runner = __super ? SUPER_LOOP.runSuperLoop : __auto ? AUTO_LOOP.runAutoLoop : __ultra ? ULTRA_LOOP.runUltraLoop : AGENT_LOOP.runAgentLoop;
         // Super/Ultra/Auto 共享高端接线：提示词 / 工具集 / 回落模型 / 语义检测 / IDE 上下文 / maxTokens
         const __highEnd = __super || __auto || __ultra;
-        const __ultraTools = __highEnd && ULTRA_TOOLS ? ULTRA_TOOLS.ultraToolsForModel(model) : tools;
+        // v19.2.0：Super/Ultra/Auto 内核此前只发 GEMINI_TOOL_DEFS，MCP 外部工具
+        // （boxplay 24 个等）全部不可见——「AI 完整预装」在高端内核里断链。
+        // 这里把已启用的 MCP 工具追加进高端工具集（客户端通道本就带，无需重复）。
+        type McpToolDef = { name: string; description?: string; parameters?: unknown };
+        let __mcpToolDefs: McpToolDef[] = [];
+        if (__highEnd && mcp) {
+          try {
+            const __r = await mcp.listTools();
+            __mcpToolDefs = ((__r && Array.isArray(__r.tools) ? __r.tools : []) as McpToolDef[]).map((t) => ({
+              name: t.name, description: t.description, parameters: t.parameters,
+            }));
+          } catch { __mcpToolDefs = []; }
+        }
+        const __ultraTools = __highEnd && ULTRA_TOOLS
+          ? [...ULTRA_TOOLS.ultraToolsForModel(model), ...__mcpToolDefs]
+          : tools;
         const __ultraMsgs = __highEnd && ULTRA_PROMPTS
           ? (() => {
               const sys = ULTRA_PROMPTS.buildUltraSystemPrompt({
@@ -4383,7 +4428,11 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
           runTool: async (name, rawArgs) => {
             // Ultra/Auto 工具别名回落（gemini 名 → 巨天 53 工具）+ 参数归一化
             const name2 = __highEnd && ULTRA_TOOLS ? (ULTRA_TOOLS.TOOL_ALIASES[name] || name) : name;
-            const args = __highEnd && ULTRA_TOOLS ? ULTRA_TOOLS.normalizeArgs(name, rawArgs || {}) : (rawArgs || {});
+            // v19.2.0：mcp__ 外部工具的参数是各 MCP Server 自己的 schema，
+            // 不能走 gemini 参数归一化（会把 description/project 等键误删）。
+            const args = name.startsWith("mcp__")
+              ? (rawArgs || {})
+              : (__highEnd && ULTRA_TOOLS ? ULTRA_TOOLS.normalizeArgs(name, rawArgs || {}) : (rawArgs || {}));
             // 与 /api/tools/execute 同一套门禁
             const sec = securityConfig();
             const secError = checkSecurity(name2, args, sec);
@@ -5696,6 +5745,26 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
       if (!mcp) return json(res, { success: false, error: "MCP 模块未加载" });
       const r = await mcp.callTool(String(server || ""), String(tool || ""), args || {});
       return json(res, r.success ? r : { success: false, error: r.error || r.output });
+    }
+
+    // ─── BoxPlay 集成（v19.2.0）：面板状态 / 一键预装 ───
+    if (url.pathname === "/api/boxplay/status" && req.method === "GET") {
+      if (!boxplay) return json(res, { ok: false, error: "boxplay.cjs 未加载" }, 500);
+      const dir = url.searchParams.get("dir") || globalWorkDir || DEFAULT_WORKSPACE || "";
+      try {
+        const st = await boxplay.status(dir);
+        // 顺带带上 MCP 侧状态（是否已注册/运行/工具数）
+        let mcpInfo: Record<string, unknown> | null = null;
+        if (mcp) {
+          const cur = (mcp.listServers() as McpServerRow[]).find((x) => x.id === "boxplay" || x.name === "boxplay");
+          if (cur) mcpInfo = { enabled: cur.enabled, running: cur.running, toolCount: cur.toolCount, lastError: cur.lastError };
+        }
+        return json(res, { ok: true, ...st, mcp: mcpInfo });
+      } catch (e) { return json(res, { ok: false, error: (e as Error).message }, 500); }
+    }
+    if (url.pathname === "/api/boxplay/provision" && req.method === "POST") {
+      const r = ensureBoxplayIntegration(true);
+      return json(res, r);
     }
 
     // ─── 截图文件（需配对码,仅限 screenshots 目录） ───
@@ -8627,6 +8696,16 @@ httpServer.listen(PORT, () => {
       DEVICES_HUB.startDevicesHub({ port: PORT, version: PKG.version, hostname: os.hostname(), getRemoteToken: deviceRemoteToken, dataDir: DATA_DIR });
       console.log("→ 设备中心已启动（mDNS: _jutian-agent._tcp）");
     } catch (e) { console.error("[devices] 启动失败:", (e && e.message) || e); }
+  }
+  // ─── BoxPlay 预装（v19.2.0）：延后 1.2s 不占启动关键路径；幂等、失败静默 ───
+  if (boxplay) {
+    setTimeout(() => {
+      try {
+        const r = ensureBoxplayIntegration();
+        if (r.ok) console.log(`[boxplay] 集成就绪 cli=${r.cli} mcp=${r.mcp} skills=${(r.skills?.installed || []).join(",") || "skipped"}`);
+        else console.log(`[boxplay] 跳过：${r.error}`);
+      } catch (e) { console.error("[boxplay] provision error:", (e as Error).message); }
+    }, 1200);
   }
 });
 
