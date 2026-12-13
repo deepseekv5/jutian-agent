@@ -1,8 +1,10 @@
-<!-- id: 2026-12-07-v19.1.6 -->
+<!-- id: 2026-12-13-v19.2.0 -->
 <!-- level: info -->
-<!-- date: 2026-12-07 -->
+<!-- date: 2026-12-13 -->
 
 # 巨天 Agent 版本更新要点
+
+* **v19.2.0**：**BoxPlay 完整工作流接入——专属活动标签页 + AI 全功能预装**（用户要求「一套完整的 boxplay 工作流接入 + 专属活动标签页 + AI 完整预装所有功能」）。① **BoxPlay 面板**：活动栏新增 BoxPlay 入口（老用户自动补位），一页看全 CLI 版本、账号状态（dao3.fun）、技能与 MCP 预装情况、当前项目的 boxplay.json / package.json / workId / 构建脚本 / 产物检测；工作流五步（接入检测 → 构建检查 → 本地预览 → 上传私有版 → 生成封面）每步直连对应 MCP 工具，另有检查构建/启动停止预览/上传/封面/Voxa 搜索快捷操作与执行日志。② **AI 完整预装 24 个工具**：新增 `src/shared/boxplay.cjs`——启动后 1.2s（不占启动关键路径）幂等完成三件事：探测本机 CLI（`~/.local/bin` / Homebrew / 登录 shell 兜底）、把 boxplay MCP 注册为内置服务（`boxplay mcp`，24 工具：项目检测/构建检查/预览场景/能力测试/上传/封面/Voxa 全套）、把 4 个官方 Skill（boxplay / box3 / platform / voxa）复制进应用技能库让 `list_skills` / `load_skill` 可见。用户手动停用则尊重不重启；面板「预装 / 修复」可随时重跑。③ **修高端内核 MCP 断链**：Super/Ultra/Auto 内核此前只发 `GEMINI_TOOL_DEFS`，MCP 外部工具在高端内核里完全不可见（与 v19.0.1 browser 工具同款坑）——现把已启用 MCP 工具追加进高端工具集，且 `mcp__` 工具参数跳过 gemini 归一化（避免 description/project 等键被误删）。④ **PATH 补 `~/.local/bin`**：GUI 启动的 App 自带 PATH 不含它，boxplay-cli 与项目自带 node 都在这里。⑤ 设置 MCP 页新增 boxplay 预设可手动添加。实测：面板状态全绿（CLI 0.1.27 / 已登录 / MCP 已接入 / 技能 4/4 / 24 工具），真实对话在 Super 内核成功调用 `mcp__boxplay__inspect_project · 46ms` 并正确报告项目检测结果；新增 4 条 BoxPlay 单测，全量 1701 测试 + verify + 快门禁全绿（本地 `appOnlyAccess` 偶发超时是 llm-proxy 免费线排队所致，与本次改动无关，CI 无本地设置不受影响）。
 
 * **v19.1.6**：**流畅度第六轮——长会话挂载上限**。此前 `everMounted` 只增不减——访问过的每个标签页永久保持一整棵 ChatView 挂载（`display:none` 隐藏但 DOM/监听器/React 树都在），实测连开 15 个新会话后 **+5402 DOM 节点 / +900 监听器**，越用越卡。现限制最多保留最近 8 个激活过的标签挂载，更早的卸载；草稿与消息都持久化在 storage（MessageInput 的 saveDraft / 消息落库），重新激活时重建，状态不丢。实测连续开 40 个会话后节点数在 ~6000 附近震荡（不再线性增长），监听器同步回落。全量门禁绿。
 

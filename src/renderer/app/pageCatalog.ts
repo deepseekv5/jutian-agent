@@ -23,6 +23,7 @@ export const CARDS: Card[] = [
   { type: 'code', desc: 'AI 编程工作台，文件 · 终端 · diff 一体', descEn: 'Agentic coding: files · terminal · diff in one', chips: ['Git 检查点', '多标签', '语法高亮'], chipsEn: ['Git checkpoints', 'Tabs', 'Highlight'] },
   { type: 'terminal', desc: '在本机终端执行命令，危险操作先问你', descEn: 'Run shell commands locally, ask before danger', chips: ['PowerShell / zsh'], chipsEn: ['PowerShell / zsh'] },
   { type: 'files', desc: '浏览、编辑、管理工作目录里的文件', descEn: 'Browse, edit and manage your working files', chips: ['预览', '编辑'], chipsEn: ['Preview', 'Edit'] },
+  { type: 'boxplay', desc: 'BoxPlay 游戏工作流：AI 全程接入构建、检查、预览、上传与发布', descEn: 'BoxPlay game workflow: AI drives inspect, check, preview, upload and release', chips: ['24 工具', '4 技能'], chipsEn: ['24 tools', '4 skills'] },
   { type: 'ppt', desc: 'AI 生成演示文稿，支持在线微调', descEn: 'Generate decks with AI, fine-tune in the editor', chips: ['模板', '图表'], chipsEn: ['Templates', 'Charts'] },
   { type: 'kb', desc: '文件夹变知识库，对话自动引用', descEn: 'Turn folders into a knowledge base, cited in chat', chips: ['双链笔记', '知识图谱'], chipsEn: ['Backlinks', 'Graph'] },
   { type: 'skills', desc: '安装管理 AI 技能，扩展能力边界', descEn: 'Install skills to extend the agent', chips: ['10 内置', 'GitHub'], chipsEn: ['10 built-in', 'GitHub'] },
@@ -54,7 +55,7 @@ export const CARDS: Card[] = [
 export const GROUPS: { label: string; labelEn: string; items: PageType[] }[] = [
   { label: '对话与角色', labelEn: 'Chat & Personas', items: ['chat', 'gongwen', 'persona', 'call'] },
   { label: '研究与产出', labelEn: 'Research & Output', items: ['research', 'ppt', 'outputs'] },
-  { label: '核心工作区', labelEn: 'Workspace', items: ['code', 'terminal', 'files', 'devices'] },
+  { label: '核心工作区', labelEn: 'Workspace', items: ['code', 'terminal', 'files', 'boxplay', 'devices'] },
   { label: '扩展能力', labelEn: 'Extended', items: ['kb', 'skills', 'memory', 'tasks', 'diary', 'employees', 'freemodels'] },
   { label: '自动化与流水线', labelEn: 'Automation', items: ['workflow', 'missions'] },
   { label: '数据与诊断', labelEn: 'Data & Diagnostics', items: ['export', 'backup', 'usage', 'diagnostics', 'todos', 'compare'] },

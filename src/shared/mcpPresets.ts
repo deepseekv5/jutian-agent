@@ -105,6 +105,15 @@ export const MCP_PRESETS: McpPreset[] = [
     needs: '请求头填 Authorization: Bearer <你的 GitHub PAT>',
     readOnly: true,
   },
+  {
+    id: 'boxplay',
+    name: 'boxplay',
+    description: 'BoxPlay 游戏平台：24 个工具覆盖项目检测、构建检查、本地预览、上传发布、封面与 Voxa 模型',
+    type: 'stdio',
+    command: 'boxplay',
+    args: 'mcp',
+    needs: '需先安装 CLI（npm i -g boxplay-cli）并登录（boxplay login）；应用启动时会自动预装',
+  },
 ]
 
 export interface PresetServerPayload {

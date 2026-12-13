@@ -38,7 +38,7 @@ type SessionLite = { id: string; title?: string; updated_at?: string; created_at
 const RAIL_PINS_KEY = 'lyclaw_rail_pins'
 const RAIL_DEFAULT_PINS: PageType[] = ['settings', 'files', 'tasks', 'kb', 'skills', 'workflow', 'gongwen', 'freemodels', 'export', 'plugins']
 // 可添加的全部页面（排除首页/会话/动态扩展；与 NewTabSearch 同源取 PAGE_META）
-const RAIL_ADDABLE: PageType[] = ['chat', 'files', 'terminal', 'ppt', 'outputs', 'skills', 'code', 'memory', 'tasks', 'missions', 'devices', 'qqbot', 'settings', 'about', 'call', 'kb', 'diary', 'employees', 'plugins', 'freemodels', 'persona', 'legal', 'research', 'templates', 'workflow', 'snippets', 'usage', 'diagnostics', 'shortcuts', 'export', 'backup', 'todos', 'compare', 'extensions', 'harness', 'docs', 'gongwen']
+const RAIL_ADDABLE: PageType[] = ['chat', 'files', 'terminal', 'ppt', 'outputs', 'skills', 'code', 'memory', 'tasks', 'missions', 'devices', 'qqbot', 'settings', 'about', 'call', 'kb', 'diary', 'employees', 'plugins', 'freemodels', 'persona', 'legal', 'research', 'templates', 'workflow', 'snippets', 'usage', 'diagnostics', 'shortcuts', 'export', 'backup', 'todos', 'compare', 'extensions', 'harness', 'docs', 'gongwen', 'boxplay']
 
 /** 活动栏可自定义目录（v15.9.2）：logo 固定，其余可增删 */
 export const NAV_CATALOG: { key: string; icon: string; title: string; page?: PageType }[] = [
@@ -54,9 +54,10 @@ export const NAV_CATALOG: { key: string; icon: string; title: string; page?: Pag
   { key: 'plugins', icon: 'M12 2l2.4 4.8 5.3.8-3.8 3.7.9 5.3-4.8-2.5-4.8 2.5.9-5.3L4.3 7.6l5.3-.8z', title: '插件', page: 'plugins' },
   { key: 'freemodels', icon: ICONS.sparkle, title: '免费模型', page: 'freemodels' },
   { key: 'gongwen', icon: 'M6 2h9l5 5v15H6V2zm8 1.5V8h4.5M9 12h8M9 15.5h8M9 19h5', title: '公文台', page: 'gongwen' },
+  { key: 'boxplay', icon: 'M4 5h16v14H4z M4 9h16 M9 9v10', title: 'BoxPlay', page: 'boxplay' },
 ]
 const RAIL_NAV_KEY = 'lyclaw_rail_nav'
-const RAIL_NAV_DEFAULT = ['logo', 'diary', 'docs', 'skills', 'shortcuts']
+const RAIL_NAV_DEFAULT = ['logo', 'diary', 'docs', 'skills', 'boxplay', 'shortcuts']
 function loadRailNav(): string[] {
   try {
     const raw = localStorage.getItem(RAIL_NAV_KEY)
@@ -64,6 +65,8 @@ function loadRailNav(): string[] {
     const arr = JSON.parse(raw)
     if (!Array.isArray(arr) || !arr.length) return RAIL_NAV_DEFAULT
     const rest = (arr as string[]).filter(k => k !== 'logo' && NAV_CATALOG.some(c => c.key === k))
+    // v19.2.0：老用户 localStorage 里没有 BoxPlay，补进活动栏保证入口可见
+    if (!rest.includes('boxplay')) rest.splice(Math.min(4, rest.length), 0, 'boxplay')
     return ['logo', ...rest]
   } catch { return RAIL_NAV_DEFAULT }
 }
