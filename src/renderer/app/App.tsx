@@ -19,6 +19,7 @@ import BackgroundLayer from './BackgroundLayer';
 import { startGlassPerfGuard } from './glassPerf';
 import { loadTurbo, applyTurboDataset } from '../store/turbo';
 import { startTurboEngine } from '../engine/turbo';
+import { startOneLocalKvBridge } from '../store/oneLocalKv';
 import { warmFreeModels } from '../panels/modelList';
 import { CodexRail, CodexHome } from './CodexShell';
 import CommandPalette from './CommandPalette';
@@ -871,6 +872,9 @@ function MainApp() {
     warmFreeModels()
     return stop
   }, [turboOn])
+
+  // jtagent one（v19.3.0）：localStorage 白名单同步桥（未登录时静默跳过）
+  useEffect(() => startOneLocalKvBridge(), [])
 
   // 玻璃性能保险丝（v18.6.1）：帧率持续掉时自动挂 data-glass-lite 收敛实时模糊；
   // 仅玻璃开启且迅驰未开时运行 rAF（turbo 下模糊由 turbo 精确控制，保险丝不抢）
