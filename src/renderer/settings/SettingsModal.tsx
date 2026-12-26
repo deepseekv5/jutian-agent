@@ -11,6 +11,7 @@ import { APP_VERSION } from '../brand'
 import type { Settings, PermissionLevel } from '../types';
 import UsageStats from '../panels/UsageStats';
 import McpSection from './McpSection'
+import OneSection from './OneSection'
 import RemoteAccess from './RemoteAccess'
 import { summarizeUsage } from '../store/usage';
 import { effectiveApiKey } from '../store/storage';
@@ -33,7 +34,7 @@ interface Props {
   onOpenFreeModels?: () => void;
 }
 
-type TabId = 'inference' | 'workspace' | 'security' | 'usage' | 'data' | 'appearance' | 'language' | 'localapi' | 'integrations' | 'about';
+type TabId = 'inference' | 'workspace' | 'security' | 'usage' | 'data' | 'appearance' | 'language' | 'localapi' | 'integrations' | 'jtagent-one' | 'about';
 
 // 提供商预设：一键切换 API 地址/默认模型/上下文窗口/多模态能力
 const PROVIDERS = [
@@ -57,6 +58,7 @@ const CATEGORIES: { id: TabId; label: string; labelEn: string; icon: string }[] 
   { id: 'security', label: '安全', labelEn: 'Security', icon: 'M12 2l8 4v6c0 5-3.5 9-8 10-4.5-1-8-5-8-10V6l8-4z' },
   { id: 'usage', label: '用量', labelEn: 'Usage', icon: 'M3 13h4v8H3v-8zm7-9h4v17h-4V4zm7 5h4v12h-4V9z' },
   { id: 'data', label: '数据', labelEn: 'Data', icon: 'M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4' },
+  { id: 'jtagent-one', label: 'jtagent one', labelEn: 'jtagent one', icon: 'M12 21a9.004 9.004 0 008.716-6.747M12 21a9.004 9.004 0 01-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3m0 0a8.997 8.997 0 017.843 4.582M12 3a8.997 8.997 0 00-7.843 4.582m15.686 0A11.953 11.953 0 0112 10.5c0-2.998-1.1-5.74-2.918-7.843M4.553 16.243A11.953 11.953 0 0112 13.5c2.998 0 5.74 1.1 7.843 2.918M4.553 16.243A8.997 8.997 0 0112 21' },
   { id: 'appearance', label: '外观', labelEn: 'Appearance', icon: 'M4 6h16M4 12h16M4 18h16' },
   { id: 'language', label: '语言', labelEn: 'Language', icon: 'M3 5h12M9 3v2m1.5 0l-3 14m4.5 0h-6m9-3l4-8 4 8m-.5-2h-7' },
   { id: 'localapi', label: '本地 API', labelEn: 'Local API', icon: 'M8 9l3 3-3 3m5 0h3M4 6a2 2 0 012-2h12a2 2 0 012 2v12a2 2 0 01-2 2H6a2 2 0 01-2-2V6z' },
@@ -97,6 +99,7 @@ const SEARCH_INDEX: { tab: TabId; label: string; labelEn?: string; desc: string;
   { tab: 'appearance', label: '背景图片与透明度', labelEn: 'Background image & opacity', desc: '外观', keywords: 'background 背景 壁纸 透明度 wallpaper' },
   { tab: 'language', label: '界面语言', labelEn: 'Interface language', desc: '语言', keywords: 'language 语言 中文 english 中英文' },
   { tab: 'data', label: '会话数据统计 / 导入导出', labelEn: 'Session stats / import & export', desc: '数据', keywords: 'data 数据 导出 导入 备份 统计 清空' },
+  { tab: 'jtagent-one', label: 'jtagent one 账号同步', labelEn: 'jtagent one account sync', desc: 'jtagent one', keywords: 'jtagent one 账号 同步 云 备份 github gist 设备 sync account' },
   { tab: 'integrations', label: 'Webhook 通知与触发', labelEn: 'Webhook notify & trigger', desc: '集成', keywords: 'webhook 集成 hook 通知 推送 触发 外部 url token' },
   { tab: 'usage', label: 'Token 用量统计', labelEn: 'Token usage', desc: '用量', keywords: 'usage 用量 tokens 统计 消耗' },
 ];
@@ -1315,6 +1318,7 @@ export default function SettingsModal({ settings, onSave, onClose, embedded = fa
                 </div>
               </div>
             </>)}
+            {tab === 'jtagent-one' && (<OneSection />)}
             {tab === 'data' && (<>
               {/* 会话图片画廊：容量可见、一键清理（v15.6.3） */}
               <Sub c={c} title={t('会话图片画廊', 'Session image gallery')}>

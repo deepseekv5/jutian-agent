@@ -220,6 +220,11 @@ function ensureBoxplayIntegration(force?: boolean): BoxplayProvision {
   } catch (e) { return { ok: false, error: (e as Error).message }; }
 }
 
+/* ─── jtagent one（v19.3.0）：零服务器账号同步 ───
+ * 账号 = GitHub 账号；存储 = 用户自己的私有 Gist；数据 E2E 加密。
+ * 模块自带同步主流程与自动同步定时器，这里只暴露 HTTP 端点。 */
+var jtagentOne = (() => { try { return require("./src/shared/jtagentOne.cjs"); } catch (e) { console.error("jtagentOne.cjs load failed:", e.message); return null; } })();
+
 // ─── 文件空间（v13.8）：默认工作区自动就位，用户无需手动创建文件夹 ───
 // 位置：数据目录下的 workspace（桌面 ~/.lyclaw/workspace，手机 filesDir/.lyclaw/workspace）
 // 手机本地版/桌面端统一从这里起步；用户之后可在设置里改成任何目录。
@@ -4087,6 +4092,10 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
     } catch {}
   }
   try {
+    // ─── jtagent one（v19.3.0）：任何写操作后防抖 4s 触发同步（未登录/未开启自动同步时是空操作）───
+    if (jtagentOne && req.method !== "GET" && req.method !== "HEAD" && !url.pathname.startsWith("/api/jtagent-one")) {
+      try { jtagentOne.markDirty(); } catch {}
+    }
     if (url.pathname === "/api/health") return json(res, {
       status: "ok", agent: "巨天agent", version: PKG.version, tools: Object.keys(TOOLS).length,
       platform: process.platform, workDir: globalWorkDir || null, defaultWorkDir: DEFAULT_WORKSPACE,
@@ -5765,6 +5774,87 @@ code{background:rgba(0,0,0,.05);padding:1px 6px;border-radius:5px;font-size:12px
     if (url.pathname === "/api/boxplay/provision" && req.method === "POST") {
       const r = ensureBoxplayIntegration(true);
       return json(res, r);
+    }
+
+    // ─── jtagent one（v19.3.0）：零服务器账号同步 ───
+    if (url.pathname === "/api/jtagent-one/status" && req.method === "GET") {
+      if (!jtagentOne) return json(res, { error: "jtagentOne.cjs 未加载" }, 500);
+      return json(res, jtagentOne.status());
+    }
+    if (url.pathname === "/api/jtagent-one/login/gh-cli" && req.method === "POST") {
+      if (!jtagentOne) return json(res, { ok: false, error: "jtagentOne.cjs 未加载" }, 500);
+      try { return json(res, { ok: true, account: await jtagentOne.loginWithGhCli(), status: jtagentOne.status() }); }
+      catch (e) { return json(res, { ok: false, error: (e as Error).message }, 400); }
+    }
+    if (url.pathname === "/api/jtagent-one/login/pat" && req.method === "POST") {
+      if (!jtagentOne) return json(res, { ok: false, error: "jtagentOne.cjs 未加载" }, 500);
+      try {
+        const b = await body(req);
+        const account = await jtagentOne.loginWithToken(b.token);
+        return json(res, { ok: true, account, status: jtagentOne.status() });
+      } catch (e) { return json(res, { ok: false, error: (e as Error).message }, 400); }
+    }
+    if (url.pathname === "/api/jtagent-one/login/device/start" && req.method === "POST") {
+      if (!jtagentOne) return json(res, { ok: false, error: "jtagentOne.cjs 未加载" }, 500);
+      try {
+        const b = await body(req);
+        const clientId = String(b.clientId || jtagentOne.status().clientId || "");
+        if (clientId) { try { jtagentOne.updateSettings({ clientId }); } catch {} }
+        return json(res, { ok: true, ...(await jtagentOne.deviceStart(clientId)) });
+      } catch (e) { return json(res, { ok: false, error: (e as Error).message }, 400); }
+    }
+    if (url.pathname === "/api/jtagent-one/login/device/poll" && req.method === "POST") {
+      if (!jtagentOne) return json(res, { ok: false, error: "jtagentOne.cjs 未加载" }, 500);
+      try {
+        const b = await body(req);
+        const clientId = String(b.clientId || jtagentOne.status().clientId || "");
+        const r = await jtagentOne.devicePoll(clientId, String(b.deviceCode || ""));
+        return json(res, r.ok ? { ok: true, account: r.account, status: jtagentOne.status() } : r);
+      } catch (e) { return json(res, { ok: false, error: (e as Error).message }, 400); }
+    }
+    if (url.pathname === "/api/jtagent-one/account/create" && req.method === "POST") {
+      if (!jtagentOne) return json(res, { ok: false, error: "jtagentOne.cjs 未加载" }, 500);
+      try {
+        const b = await body(req);
+        const r = await jtagentOne.createAccount(String(b.password || ""));
+        return json(res, { ok: true, ...r, status: jtagentOne.status() });
+      } catch (e) { return json(res, { ok: false, error: (e as Error).message }, 400); }
+    }
+    if (url.pathname === "/api/jtagent-one/account/join" && req.method === "POST") {
+      if (!jtagentOne) return json(res, { ok: false, error: "jtagentOne.cjs 未加载" }, 500);
+      try {
+        const b = await body(req);
+        const r = await jtagentOne.joinAccount(String(b.syncId || ""), String(b.password || ""));
+        return json(res, { ok: true, ...r, status: jtagentOne.status() });
+      } catch (e) { return json(res, { ok: false, error: (e as Error).message }, 400); }
+    }
+    if (url.pathname === "/api/jtagent-one/sync" && req.method === "POST") {
+      if (!jtagentOne) return json(res, { ok: false, error: "jtagentOne.cjs 未加载" }, 500);
+      try {
+        const r = await jtagentOne.sync({});
+        return json(res, { ...r, status: jtagentOne.status() });
+      } catch (e) { return json(res, { ok: false, error: (e as Error).message }, 500); }
+    }
+    if (url.pathname === "/api/jtagent-one/logout" && req.method === "POST") {
+      if (!jtagentOne) return json(res, { ok: false, error: "jtagentOne.cjs 未加载" }, 500);
+      try { return json(res, { ok: true, status: jtagentOne.logout() }); }
+      catch (e) { return json(res, { ok: false, error: (e as Error).message }, 500); }
+    }
+    if (url.pathname === "/api/jtagent-one/settings" && req.method === "POST") {
+      if (!jtagentOne) return json(res, { ok: false, error: "jtagentOne.cjs 未加载" }, 500);
+      try { return json(res, { ok: true, status: jtagentOne.updateSettings(await body(req)) }); }
+      catch (e) { return json(res, { ok: false, error: (e as Error).message }, 400); }
+    }
+    if (url.pathname === "/api/jtagent-one/localkv" && req.method === "GET") {
+      if (!jtagentOne) return json(res, { ok: false, error: "jtagentOne.cjs 未加载" }, 500);
+      return json(res, { ok: true, ...jtagentOne.getLocalKv() });
+    }
+    if (url.pathname === "/api/jtagent-one/localkv" && req.method === "POST") {
+      if (!jtagentOne) return json(res, { ok: false, error: "jtagentOne.cjs 未加载" }, 500);
+      try {
+        const b = await body(req);
+        return json(res, jtagentOne.setLocalKv(b.kv));
+      } catch (e) { return json(res, { ok: false, error: (e as Error).message }, 400); }
     }
 
     // ─── 截图文件（需配对码,仅限 screenshots 目录） ───
@@ -8706,6 +8796,18 @@ httpServer.listen(PORT, () => {
         else console.log(`[boxplay] 跳过：${r.error}`);
       } catch (e) { console.error("[boxplay] provision error:", (e as Error).message); }
     }, 1200);
+  }
+  // ─── jtagent one 自动同步（v19.3.0）：启动 5s 后拉一次 + 每 60s 轮询 ───
+  if (jtagentOne) {
+    try {
+      jtagentOne.startAutoSync();
+      setTimeout(() => {
+        try {
+          const st = jtagentOne.status();
+          if (st.loggedIn && st.hasAccount && st.autoSync) jtagentOne.sync({}).catch(() => {});
+        } catch { /* ignore */ }
+      }, 5000);
+    } catch (e) { console.error("[jtagent-one] 自动同步启动失败:", (e as Error).message); }
   }
 });
 
