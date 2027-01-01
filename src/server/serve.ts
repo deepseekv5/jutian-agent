@@ -3504,7 +3504,7 @@ async function serveStatic(req, res) {
       "Content-Security-Policy": "default-src 'self'; "
         + "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "   // CodeMirror/Vite 产物需要 eval
         + "style-src 'self' 'unsafe-inline'; "
-        + "img-src 'self' data: blob:; "
+        + "img-src 'self' data: blob: https://avatars.githubusercontent.com; "   // v19.3.1：jtagent one 账号头像
         + "font-src 'self' data:; "
         + "connect-src 'self'; "
         + "media-src 'self' blob:; "
